@@ -36,3 +36,4 @@ DerivedData/
 *.mov
 *.mp4
 *.heic
+.claude/skills
