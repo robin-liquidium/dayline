@@ -22,7 +22,7 @@ key through Web Crypto, so convert it to an unencrypted PKCS#8 PEM and upload it
 
 ```bash
 openssl pkcs8 -topk8 -nocrypt -in github-app.pem -out github-app-pkcs8.pem
-bunx wrangler secret put GITHUB_PRIVATE_KEY < github-app-pkcs8.pem
+bunx cf workers secrets update GITHUB_PRIVATE_KEY --worker dayline-website --type secret_text < github-app-pkcs8.pem
 ```
 
 Submit a test feedback report and confirm the Worker creates the GitHub issue.

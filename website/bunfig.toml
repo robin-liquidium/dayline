@@ -1,10 +1,10 @@
 [fmt]
-ignorePatterns = ["dist", ".wrangler", ".astro"]
+ignorePatterns = ["dist", ".wrangler", ".cloudflare", ".astro"]
 
 [lint]
 typeAware = true
 maxWarnings = 0
-ignorePatterns = ["dist", ".wrangler", ".astro"]
+ignorePatterns = ["dist", ".wrangler", ".cloudflare", ".astro"]
 
 [lint.rules]
 "jsx-a11y/alt-text" = "error"
