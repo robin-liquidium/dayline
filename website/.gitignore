@@ -6,3 +6,8 @@ dist
 .dev.vars*
 worker-configuration.d.ts
 .astro
+
+!.dev.vars.example
+.env*
+!.env.example
+.cloudflare/
