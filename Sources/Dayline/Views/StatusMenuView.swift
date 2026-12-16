@@ -1406,7 +1406,7 @@ private struct DueDatePickerPopover: View {
   init(issue: LinearIssueItem) {
     self.issue = issue
     _selectedDate = State(
-      initialValue: Self.parseDueDate(issue.dueDate) ?? Calendar.current.startOfDay(for: Date())
+      initialValue: Self.parseDueDate(issue.dueDate) ?? Calendar.autoupdatingCurrent.startOfDay(for: Date())
     )
   }
 
@@ -1452,7 +1452,9 @@ private struct DueDatePickerPopover: View {
   private static func parseDueDate(_ rawDate: String?) -> Date? {
     guard let rawDate else { return nil }
     let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
     formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = .autoupdatingCurrent
     formatter.dateFormat = "yyyy-MM-dd"
     return formatter.date(from: rawDate)
   }
@@ -1593,6 +1595,7 @@ private struct CalendarSection: View {
       event: event,
       isHovered: hoveredEventID == event.id,
       now: now,
+      timeZone: store.displayTimeZone,
       showsSource: store.showsCalendarSourceNames,
       isCopied: store.copiedEventID == event.id
     )
@@ -1600,7 +1603,7 @@ private struct CalendarSection: View {
         store.setHoveredEvent(isHovered ? event.id : nil)
       }
       .popover(isPresented: eventPreviewBinding(for: event.id), arrowEdge: .trailing) {
-        EventPreviewPopover(event: event)
+        EventPreviewPopover(event: event, timeZone: store.displayTimeZone)
       }
   }
 
@@ -1903,7 +1906,7 @@ private struct AppleRemindersSection: View {
                   .environment(store)
               }
               .popover(isPresented: previewBinding(for: reminder.id), arrowEdge: .trailing) {
-                AppleReminderPreviewPopover(reminder: reminder)
+                AppleReminderPreviewPopover(reminder: reminder, timeZone: store.displayTimeZone)
               }
           }
         }
@@ -2014,7 +2017,7 @@ private struct AppleReminderDueDatePickerPopover: View {
 
   init(reminder: AppleReminderItem) {
     self.reminder = reminder
-    _selectedDate = State(initialValue: reminder.dueDate?.date ?? Calendar.current.startOfDay(for: Date()))
+    _selectedDate = State(initialValue: reminder.dueDate?.date ?? Calendar.autoupdatingCurrent.startOfDay(for: Date()))
   }
 
   var body: some View {
@@ -2141,9 +2144,9 @@ private struct AppleReminderRow: View {
           // Own minute clock so the overdue color turns red as the due time passes.
           TimelineView(.everyMinute) { _ in
             MetadataPill(
-              title: DisplayFormatters.appleReminderDueDate(dueDate),
+              title: DisplayFormatters.appleReminderDueDate(dueDate, timeZone: store.displayTimeZone),
               systemImage: "calendar",
-              color: dueDate.isOverdue(at: .now) ? .red : .secondary
+              color: dueDate.isOverdue(at: .now, timeZone: store.displayTimeZone) ? .red : .secondary
             )
           }
         }
@@ -2185,7 +2188,7 @@ private struct AppleReminderRow: View {
   private var accessibilityLabel: String {
     var parts = [reminder.title, "Incomplete", reminder.priority.label, reminder.listTitle]
     if let dueDate = reminder.dueDate {
-      parts.append("Due \(DisplayFormatters.appleReminderDueDate(dueDate))")
+      parts.append("Due \(DisplayFormatters.appleReminderDueDate(dueDate, timeZone: store.displayTimeZone))")
     }
     if !reminder.allowsModifications { parts.append("Read-only") }
     return parts.joined(separator: ", ")
@@ -2407,6 +2410,7 @@ private struct NotesSection: View {
             NoteRow(
               note: note,
               isHovered: hoveredNoteID == note.id,
+              timeZone: store.displayTimeZone,
               open: {
                 openNote(note)
               },
@@ -2451,6 +2455,9 @@ private struct EventRow: View {
   /// Current clock tick used to decide whether this event is in progress.
   let now: Date
 
+  /// Active time zone used to format the event's start and end times.
+  let timeZone: TimeZone
+
   /// Whether the source calendar name should be shown.
   let showsSource: Bool
 
@@ -2491,7 +2498,7 @@ private struct EventRow: View {
   /// Main event content.
   private var eventContent: some View {
     HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Text(event.isAllDay ? "All day" : DisplayFormatters.eventTimeRange(start: event.startDate, end: event.endDate))
+      Text(event.isAllDay ? "All day" : DisplayFormatters.eventTimeRange(start: event.startDate, end: event.endDate, now: now, timeZone: timeZone))
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
@@ -2538,7 +2545,7 @@ private struct EventRow: View {
 
   /// VoiceOver summary for the calendar event row.
   private var accessibilityLabel: String {
-    let time = event.isAllDay ? "All day" : DisplayFormatters.eventTimeRange(start: event.startDate, end: event.endDate)
+    let time = event.isAllDay ? "All day" : DisplayFormatters.eventTimeRange(start: event.startDate, end: event.endDate, now: now, timeZone: timeZone)
     if let source = event.accessibilitySourceLabel {
       return "\(event.title), \(time), \(source)"
     }
@@ -2873,6 +2880,9 @@ private struct NoteRow: View {
   /// Whether the pointer is currently over the row.
   let isHovered: Bool
 
+  /// Active time zone used to format the note's updated timestamp.
+  let timeZone: TimeZone
+
   /// Action run when the note is opened.
   let open: () -> Void
 
@@ -2924,7 +2934,7 @@ private struct NoteRow: View {
         .foregroundStyle(.primary)
         .lineLimit(1)
 
-      Text(DisplayFormatters.noteDate(note.updatedAt))
+      Text(DisplayFormatters.noteDate(note.updatedAt, timeZone: timeZone))
         .font(.caption2)
         .foregroundStyle(.tertiary)
     }
@@ -2942,7 +2952,7 @@ private struct NoteRow: View {
 
   /// VoiceOver summary for the note row.
   private var accessibilityLabel: String {
-    "\(note.title), updated \(DisplayFormatters.noteDate(note.updatedAt))"
+    "\(note.title), updated \(DisplayFormatters.noteDate(note.updatedAt, timeZone: timeZone))"
   }
 }
 

@@ -211,13 +211,13 @@ final class AppleRemindersService: AppleRemindersServing {
   /// Builds Gregorian EventKit components while preserving date-only floating semantics.
   private static func dateComponents(for date: Date, includesTime: Bool) -> DateComponents {
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .current
+    calendar.timeZone = .autoupdatingCurrent
     let units: Set<Calendar.Component> = includesTime
       ? [.year, .month, .day, .hour, .minute]
       : [.year, .month, .day]
     var components = calendar.dateComponents(units, from: date)
     components.calendar = Calendar(identifier: .gregorian)
-    components.timeZone = includesTime ? .current : nil
+    components.timeZone = includesTime ? .autoupdatingCurrent : nil
     return components
   }
 
@@ -225,7 +225,7 @@ final class AppleRemindersService: AppleRemindersServing {
   static func dueDateComponents(
     replacingDayWith selectedDate: Date,
     existing: DateComponents?,
-    currentTimeZone: TimeZone = .current
+    currentTimeZone: TimeZone = .autoupdatingCurrent
   ) -> DateComponents {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = currentTimeZone
@@ -256,9 +256,7 @@ final class AppleRemindersService: AppleRemindersServing {
       return .dateOnly(year: year, month: month, day: day)
     }
     var calendar = components.calendar ?? Calendar(identifier: .gregorian)
-    if let timeZone = components.timeZone {
-      calendar.timeZone = timeZone
-    }
+    calendar.timeZone = components.timeZone ?? .autoupdatingCurrent
     guard let date = calendar.date(from: components) else { return nil }
     return .timed(date, timeZoneIdentifier: components.timeZone?.identifier)
   }

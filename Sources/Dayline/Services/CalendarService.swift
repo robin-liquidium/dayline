@@ -266,6 +266,13 @@ struct GoogleCalendarEvent: Decodable {
     let locationURL = location.flatMap(Self.firstURL(in:)).flatMap(CalendarEventItem.safeWebURL)
     let meetingURL = structuredMeetingURL ?? CalendarEventItem.recognizedMeetingURL(locationURL)
     let calendarURL = CalendarEventItem.safeWebURL(htmlLink.flatMap(URL.init(string:)))
+    let floatingAllDayRange: FloatingCalendarDateRange? = if isAllDay,
+      let startRaw = start.date,
+      let endRaw = end.date {
+      FloatingCalendarDateRange(startDateString: startRaw, endDateString: endRaw)
+    } else {
+      nil
+    }
     return CalendarEventItem(
       id: CalendarEventItem.compositeID(accountID: accountID, calendarID: calendar.id, eventID: id),
       title: (summary?.isEmpty == false ? summary : "Untitled event") ?? "Untitled event",
@@ -278,7 +285,8 @@ struct GoogleCalendarEvent: Decodable {
       openURL: meetingURL ?? locationURL ?? calendarURL,
       sourceCalendarNames: [calendar.name],
       sourceIDs: [CalendarEventItem.sourceID(accountID: accountID, calendarID: calendar.id)],
-      deduplicationKey: deduplicationKey
+      deduplicationKey: deduplicationKey,
+      floatingAllDayRange: floatingAllDayRange
     )
   }
 
@@ -342,15 +350,15 @@ struct GoogleCalendarEventDate: Decodable {
   }
 
   var resolvedDate: Date? {
+    resolvedDate(in: .autoupdatingCurrent)
+  }
+
+  /// Resolves a fixed RFC3339 instant or a floating `yyyy-MM-dd` date in the supplied time zone.
+  func resolvedDate(in timeZone: TimeZone) -> Date? {
     if let dateTime {
       return DateParsers.rfc3339Date(from: dateTime)
     }
     guard let date else { return nil }
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = .current
-    formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.date(from: date)
+    return FloatingCalendarDateRange.parse(date, in: timeZone)
   }
 }

@@ -114,9 +114,10 @@ struct AppleCalendarEventEditorView: View {
     }
     .onChange(of: draft.isAllDay) { _, isAllDay in
       if isAllDay {
-        draft.startDate = Calendar.current.startOfDay(for: draft.startDate)
+        let calendar = Calendar.autoupdatingCurrent
+        draft.startDate = calendar.startOfDay(for: draft.startDate)
         draft.endDate = max(
-          Calendar.current.startOfDay(for: draft.endDate),
+          calendar.startOfDay(for: draft.endDate),
           draft.startDate
         )
       } else if draft.endDate <= draft.startDate {
@@ -160,8 +161,9 @@ struct AppleCalendarEventEditorView: View {
 
   private var validDateRange: Bool {
     if draft.isAllDay {
-      return Calendar.current.startOfDay(for: draft.endDate)
-        >= Calendar.current.startOfDay(for: draft.startDate)
+      let calendar = Calendar.autoupdatingCurrent
+      return calendar.startOfDay(for: draft.endDate)
+        >= calendar.startOfDay(for: draft.startDate)
     }
     return draft.endDate > draft.startDate
   }
@@ -178,7 +180,7 @@ struct AppleCalendarEventEditorView: View {
   }
 
   private func resetDraft() {
-    let calendar = Calendar.current
+    let calendar = Calendar.autoupdatingCurrent
     let now = Date()
     let minute = calendar.component(.minute, from: now)
     let minutesToNextHalfHour = minute < 30 ? 30 - minute : 60 - minute
@@ -198,8 +200,9 @@ struct AppleCalendarEventEditorView: View {
 
   private func repairEndDate(previousStart: Date, newStart: Date) {
     if draft.isAllDay {
-      let startDay = Calendar.current.startOfDay(for: newStart)
-      if Calendar.current.startOfDay(for: draft.endDate) < startDay {
+      let calendar = Calendar.autoupdatingCurrent
+      let startDay = calendar.startOfDay(for: newStart)
+      if calendar.startOfDay(for: draft.endDate) < startDay {
         draft.endDate = startDay
       }
       return

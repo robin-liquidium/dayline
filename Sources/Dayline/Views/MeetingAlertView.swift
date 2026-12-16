@@ -4,6 +4,7 @@ import SwiftUI
 struct MeetingAlertView: View {
   let event: CalendarEventItem
   let snoozeMinutes: Int
+  var timeZone: TimeZone = .autoupdatingCurrent
   let onJoin: () -> Void
   let onSnooze: () -> Void
   let onDismiss: () -> Void
@@ -29,7 +30,7 @@ struct MeetingAlertView: View {
         .padding(.horizontal, 80)
         .padding(.bottom, 12)
 
-      Text(DisplayFormatters.eventTimeRange(start: event.startDate, end: event.endDate))
+      Text(DisplayFormatters.eventTimeRange(start: event.startDate, end: event.endDate, timeZone: timeZone))
         .font(.system(size: 24, weight: .regular, design: .rounded))
         .foregroundStyle(.secondary)
 
@@ -66,12 +67,13 @@ struct MeetingAlertView: View {
     }
     .overlay(alignment: .topTrailing) {
       TimelineView(.everyMinute) { context in
-        Text(context.date, format: .dateTime.hour().minute())
+        let clockText = DisplayFormatters.clockTime(context.date, timeZone: timeZone)
+        Text(clockText)
           .font(.system(size: 24, weight: .medium, design: .rounded))
           .foregroundStyle(.secondary)
           .monospacedDigit()
           .accessibilityLabel("Current time")
-          .accessibilityValue(Text(context.date, format: .dateTime.hour().minute()))
+          .accessibilityValue(clockText)
       }
       .accessibilityElement(children: .combine)
       .padding(.top, 48)

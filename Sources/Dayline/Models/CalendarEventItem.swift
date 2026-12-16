@@ -8,6 +8,45 @@ struct CalendarAgendaSections: Equatable, Sendable {
   let allDayTomorrow: [CalendarEventItem]
 }
 
+/// Raw `yyyy-MM-dd` bounds for a floating all-day event so day boundaries
+/// re-resolve cleanly after a system time zone change.
+struct FloatingCalendarDateRange: Equatable, Sendable {
+  let startDateString: String
+  let endDateString: String
+
+  /// Resolves the floating start and exclusive end dates in the supplied time zone.
+  func resolvedBounds(in timeZone: TimeZone) -> (start: Date, end: Date)? {
+    guard let start = Self.parse(startDateString, in: timeZone),
+          let end = Self.parse(endDateString, in: timeZone) else {
+      return nil
+    }
+    return (start, end)
+  }
+
+  /// Parses a strict Gregorian `yyyy-MM-dd` day string into start-of-day in `timeZone`.
+  static func parse(_ rawDate: String, in timeZone: TimeZone) -> Date? {
+    let parts = rawDate.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 3,
+          parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+          parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+          let year = Int(parts[0]),
+          let month = Int(parts[1]),
+          let day = Int(parts[2]) else {
+      return nil
+    }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else {
+      return nil
+    }
+    let roundTrip = calendar.dateComponents([.year, .month, .day], from: date)
+    guard roundTrip.year == year, roundTrip.month == month, roundTrip.day == day else {
+      return nil
+    }
+    return date
+  }
+}
+
 /// A normalized calendar event ready for display in the menu bar popover.
 struct CalendarEventItem: Identifiable, Equatable, Sendable {
   /// Stable event identifier from Google Calendar.
@@ -51,6 +90,9 @@ struct CalendarEventItem: Identifiable, Equatable, Sendable {
   /// Stable occurrence key used only when Google supplies an iCalendar UID.
   let deduplicationKey: String?
 
+  /// Original floating `yyyy-MM-dd` bounds when this event came from a date-only all-day range.
+  let floatingAllDayRange: FloatingCalendarDateRange?
+
   init(
     id: String,
     title: String,
@@ -63,7 +105,8 @@ struct CalendarEventItem: Identifiable, Equatable, Sendable {
     openURL: URL?,
     sourceCalendarNames: [String] = [],
     sourceIDs: [String] = [],
-    deduplicationKey: String? = nil
+    deduplicationKey: String? = nil,
+    floatingAllDayRange: FloatingCalendarDateRange? = nil
   ) {
     self.id = id
     self.title = title
@@ -77,6 +120,31 @@ struct CalendarEventItem: Identifiable, Equatable, Sendable {
     self.sourceCalendarNames = sourceCalendarNames
     self.sourceIDs = sourceIDs
     self.deduplicationKey = deduplicationKey
+    self.floatingAllDayRange = floatingAllDayRange
+  }
+
+  /// Returns a copy whose floating all-day bounds are re-resolved for `timeZone`.
+  func resolved(in timeZone: TimeZone) -> CalendarEventItem {
+    guard let floatingAllDayRange,
+          let bounds = floatingAllDayRange.resolvedBounds(in: timeZone),
+          bounds.start != startDate || bounds.end != endDate else {
+      return self
+    }
+    return CalendarEventItem(
+      id: id,
+      title: title,
+      startDate: bounds.start,
+      endDate: bounds.end,
+      location: location,
+      isAllDay: isAllDay,
+      calendarURL: calendarURL,
+      meetingURL: meetingURL,
+      openURL: openURL,
+      sourceCalendarNames: sourceCalendarNames,
+      sourceIDs: sourceIDs,
+      deduplicationKey: deduplicationKey,
+      floatingAllDayRange: floatingAllDayRange
+    )
   }
 
   /// Collision-proof row identity across linked accounts and calendars.
@@ -246,7 +314,8 @@ struct CalendarEventItem: Identifiable, Equatable, Sendable {
           openURL: meetingURL ?? existing.openURL ?? event.openURL,
           sourceCalendarNames: names,
           sourceIDs: sourceIDs,
-          deduplicationKey: key
+          deduplicationKey: key,
+          floatingAllDayRange: existing.floatingAllDayRange ?? event.floatingAllDayRange
         )
       } else {
         indexesByDeduplicationKey[key] = merged.count

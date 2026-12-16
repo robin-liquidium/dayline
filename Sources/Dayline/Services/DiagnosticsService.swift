@@ -577,6 +577,7 @@ struct DiagnosticsExporter {
 
   private static var defaultArchiveName: String {
     let formatter = DateFormatter()
+    formatter.timeZone = .autoupdatingCurrent
     formatter.dateFormat = "yyyy-MM-dd-HHmm"
     return "Dayline-Diagnostics-\(formatter.string(from: Date())).zip"
   }

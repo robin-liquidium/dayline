@@ -26,7 +26,7 @@ struct LinearIssueCreateDraft {
   /// Due date encoded in Linear's `YYYY-MM-DD` form.
   var formattedDueDate: String? {
     guard let dueDate else { return nil }
-    return Self.formattedDueDate(dueDate, timeZone: .current)
+    return Self.formattedDueDate(dueDate, timeZone: .autoupdatingCurrent)
   }
 
   /// Encodes a due date as a Gregorian calendar day in the supplied time zone.
