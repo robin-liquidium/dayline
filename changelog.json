@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "0.2.11",
+      "date": "2026-12-16",
+      "new": [],
+      "fixed": [
+        {
+          "title": "Automatic time zone updates",
+          "text": "Calendar event times, hover previews, full-screen meeting alerts, reminders, and note timestamps now update automatically when your Mac switches time zones or crosses daylight saving time, without restarting Dayline. Today and Tomorrow sections and floating all-day events re-align immediately to your current local day.",
+          "pr": 104
+        }
+      ]
+    },
+    {
       "version": "0.2.10",
       "date": "2026-11-25",
       "new": [
