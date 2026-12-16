@@ -69,7 +69,7 @@ enum AppleReminderDueDate: Equatable, Sendable {
   var date: Date {
     switch self {
     case .dateOnly(let year, let month, let day):
-      let calendar = Self.gregorianCalendar(in: .current)
+      let calendar = Self.gregorianCalendar(in: .autoupdatingCurrent)
       return calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? .distantFuture
     case .timed(let date, _):
       return date
@@ -87,7 +87,7 @@ enum AppleReminderDueDate: Equatable, Sendable {
   /// EventKit stores date-only components in the Gregorian calendar. Interpret those
   /// components as a floating Gregorian day in the user's time zone. Timed values are
   /// absolute instants, so their stored time-zone identity does not affect this comparison.
-  func isOverdue(at now: Date = Date(), timeZone: TimeZone = .current) -> Bool {
+  func isOverdue(at now: Date = Date(), timeZone: TimeZone = .autoupdatingCurrent) -> Bool {
     switch self {
     case .dateOnly(let year, let month, let day):
       let calendar = Self.gregorianCalendar(in: timeZone)
@@ -105,7 +105,7 @@ enum AppleReminderDueDate: Equatable, Sendable {
   /// Returns a due value on a new day while preserving any existing time and time zone.
   func replacingDay(
     with date: Date,
-    currentTimeZone: TimeZone = .current
+    currentTimeZone: TimeZone = .autoupdatingCurrent
   ) -> AppleReminderDueDate {
     switch self {
     case .dateOnly:
@@ -134,7 +134,7 @@ enum AppleReminderDueDate: Equatable, Sendable {
   /// Creates a floating Gregorian date-only reminder value in the user's current time zone.
   static func dateOnly(
     from date: Date,
-    currentTimeZone: TimeZone = .current
+    currentTimeZone: TimeZone = .autoupdatingCurrent
   ) -> AppleReminderDueDate {
     let components = gregorianDay(from: date, in: currentTimeZone)
     return .dateOnly(

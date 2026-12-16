@@ -88,11 +88,12 @@ final class AppleCalendarService: @unchecked Sendable {
     event.calendar = calendar
     event.isAllDay = draft.isAllDay
     if draft.isAllDay {
-      let startDay = Calendar.current.startOfDay(for: draft.startDate)
-      let selectedEndDay = Calendar.current.startOfDay(for: draft.endDate)
+      let localCalendar = Calendar.autoupdatingCurrent
+      let startDay = localCalendar.startOfDay(for: draft.startDate)
+      let selectedEndDay = localCalendar.startOfDay(for: draft.endDate)
       guard selectedEndDay >= startDay else { throw AppleCalendarServiceError.invalidDateRange }
       event.startDate = startDay
-      event.endDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedEndDay)
+      event.endDate = localCalendar.date(byAdding: .day, value: 1, to: selectedEndDay)
         ?? selectedEndDay.addingTimeInterval(24 * 60 * 60)
     } else {
       guard draft.endDate > draft.startDate else { throw AppleCalendarServiceError.invalidDateRange }

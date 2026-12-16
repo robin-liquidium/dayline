@@ -169,18 +169,28 @@ private struct MenuBarLabelView: View {
       WindowPresenterSupport.bringWindowToFront(titled: ["New Apple Calendar Event"])
     }
     .onChange(of: store.meetingAlertEvent, initial: true) {
-      if let event = store.meetingAlertEvent {
-        let snoozeMinutes = store.meetingAlertSnoozeMinutes
-        MeetingAlertWindowController.shared.show(
-          event: event,
-          snoozeMinutes: snoozeMinutes,
-          onJoin: { store.joinMeetingAlert() },
-          onSnooze: { store.snoozeMeetingAlert(minutes: snoozeMinutes) },
-          onDismiss: { store.dismissMeetingAlert() }
-        )
-      } else {
-        MeetingAlertWindowController.shared.dismiss()
-      }
+      updateMeetingAlertWindow()
+    }
+    .onChange(of: store.timeZoneSnapshot) {
+      guard store.meetingAlertEvent != nil else { return }
+      updateMeetingAlertWindow()
+    }
+  }
+
+  /// Syncs the full-screen meeting alert panel with the active event and time zone.
+  private func updateMeetingAlertWindow() {
+    if let event = store.meetingAlertEvent {
+      let snoozeMinutes = store.meetingAlertSnoozeMinutes
+      MeetingAlertWindowController.shared.show(
+        event: event,
+        snoozeMinutes: snoozeMinutes,
+        timeZone: store.displayTimeZone,
+        onJoin: { store.joinMeetingAlert() },
+        onSnooze: { store.snoozeMeetingAlert(minutes: snoozeMinutes) },
+        onDismiss: { store.dismissMeetingAlert() }
+      )
+    } else {
+      MeetingAlertWindowController.shared.dismiss()
     }
   }
 }

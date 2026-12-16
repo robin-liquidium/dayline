@@ -15,7 +15,7 @@ final class StatusStore {
   /// Upcoming timed calendar events for today.
   private(set) var events: [CalendarEventItem] = [] {
     // Re-evaluates the countdown, highlight, and meeting alert against fresh events.
-    didSet { advanceClock() }
+    didSet { advanceClock(checkTimeZone: false) }
   }
 
   /// Timed calendar events for tomorrow.
@@ -114,6 +114,9 @@ final class StatusStore {
   /// (menu bar countdown or the "happening now" highlight) would change, so the
   /// 15-second timer does not re-render the menu or label on every tick.
   private var menuBarClockDate = Date()
+
+  /// Snapshot of the active system time zone used for formatting and day boundaries.
+  private(set) var timeZoneSnapshot = SystemTimeZoneSnapshot.current()
 
   /// Latest clock tick, used for non-visual decisions such as the meeting alert.
   @ObservationIgnored private var currentClockDate = Date() {
@@ -553,14 +556,86 @@ final class StatusStore {
   }
 
   /// Advances the clock, publishing it to views only when visible output changes.
-  private func advanceClock(to now: Date = Date()) {
+  private func advanceClock(
+    to now: Date = Date(),
+    forcePublish: Bool = false,
+    checkTimeZone: Bool = true
+  ) {
+    if checkTimeZone, syncSystemTimeZoneIfNeeded(now: now) {
+      return
+    }
     currentClockDate = now
     let published = menuBarClockDate
-    if menuBarEventText(at: now) != menuBarEventText(at: published)
-      || happeningEventIDs(at: now) != happeningEventIDs(at: published)
-      || !Calendar.current.isDate(now, inSameDayAs: published) {
+    let calendar = currentCalendar()
+    let dayChanged = !calendar.isDate(now, inSameDayAs: published)
+    if forcePublish
+      || dayChanged
+      || menuBarEventText(at: now) != menuBarEventText(at: published)
+      || happeningEventIDs(at: now) != happeningEventIDs(at: published) {
       menuBarClockDate = now
     }
+    if checkTimeZone, dayChanged {
+      rebuildAgendaFromCachedSources(now: now)
+      if mockData == nil {
+        Task { await self.refreshCalendarOnly() }
+      }
+    }
+  }
+
+  /// Active time zone for displaying calendar, reminder, and note timestamps.
+  var displayTimeZone: TimeZone {
+    timeZoneSnapshot.timeZone
+  }
+
+  /// Detects a system time zone or DST offset change, updates formatting and cached day
+  /// boundaries immediately, and optionally reloads calendars for the new day window.
+  @discardableResult
+  func syncSystemTimeZoneIfNeeded(
+    now: Date = Date(),
+    timeZone: TimeZone = .autoupdatingCurrent,
+    shouldRefreshCalendar: Bool = true
+  ) -> Bool {
+    let latest = SystemTimeZoneSnapshot.current(at: now, timeZone: timeZone)
+    guard latest != timeZoneSnapshot else {
+      return false
+    }
+    timeZoneSnapshot = latest
+    DaylineDiagnostics.record(
+      "System time zone changed to \(latest.identifier)",
+      category: .lifecycle
+    )
+    advanceClock(to: now, forcePublish: true, checkTimeZone: false)
+    rebuildAgendaFromCachedSources(now: now)
+    if shouldRefreshCalendar, mockData == nil {
+      Task { await self.refreshCalendarOnly() }
+    }
+    return true
+  }
+
+  /// Re-partitions today/tomorrow and reloads calendars when the local calendar day changes.
+  func handleCalendarDayDidChange(
+    now: Date = Date(),
+    timeZone: TimeZone = .autoupdatingCurrent
+  ) {
+    let timeZoneChanged = syncSystemTimeZoneIfNeeded(
+      now: now,
+      timeZone: timeZone,
+      shouldRefreshCalendar: false
+    )
+    if !timeZoneChanged {
+      advanceClock(to: now, forcePublish: true, checkTimeZone: false)
+      rebuildAgendaFromCachedSources(now: now)
+    }
+    if mockData == nil {
+      Task { await self.refreshCalendarOnly() }
+    }
+  }
+
+  /// Calendar configured with the active display time zone.
+  private func currentCalendar() -> Calendar {
+    var calendar = Calendar.autoupdatingCurrent
+    calendar.timeZone = displayTimeZone
+    return calendar
   }
 
   /// VoiceOver label for the current menu bar presentation.
@@ -658,6 +733,8 @@ final class StatusStore {
   @ObservationIgnored private var menuBarClockTimer: Timer?
   @ObservationIgnored private var calendarRefreshTimer: Timer?
   @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+  @ObservationIgnored private var timeZoneObserver: NSObjectProtocol?
+  @ObservationIgnored private var calendarDayObserver: NSObjectProtocol?
   @ObservationIgnored private var isRefreshingCalendar = false
   @ObservationIgnored private var appleCalendarChangeTask: Task<Void, Never>?
   /// Start order of calendar loads; a load that started earlier never overwrites a newer one.
@@ -914,6 +991,7 @@ final class StatusStore {
       scheduleRefreshTimer()
       scheduleCalendarRefreshTimer()
       observeSystemWake()
+      observeSystemTimeChanges()
       appleCalendarService.setChangeHandler { [weak self] in
         guard let self, self.appleCalendarConnected else { return }
         // EventKit posts bursts of change notifications; reload once they settle.
@@ -947,6 +1025,12 @@ final class StatusStore {
     if let wakeObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
     }
+    if let timeZoneObserver {
+      NotificationCenter.default.removeObserver(timeZoneObserver)
+    }
+    if let calendarDayObserver {
+      NotificationCenter.default.removeObserver(calendarDayObserver)
+    }
   }
 
   /// Refreshes connection, calendar, and Linear data.
@@ -968,6 +1052,7 @@ final class StatusStore {
 
     isRefreshing = true
     DaylineDiagnostics.record("Refresh started", category: .refresh)
+    syncSystemTimeZoneIfNeeded(shouldRefreshCalendar: false)
     await refreshConnectionStatus()
     let googleRevision = connectionRevisions[.google, default: 0]
     let capturedAppleCalendarRevision = appleCalendarRevision
@@ -1140,6 +1225,7 @@ final class StatusStore {
       return
     }
     isRefreshingCalendar = true
+    syncSystemTimeZoneIfNeeded(shouldRefreshCalendar: false)
     calendarLoadSequence += 1
     let loadID = calendarLoadSequence
     let googleRevision = connectionRevisions[.google, default: 0]
@@ -1165,6 +1251,9 @@ final class StatusStore {
 
   /// Refreshes calendar events when the menu opens and they are more than a minute old.
   func menuDidOpen() {
+    if syncSystemTimeZoneIfNeeded() {
+      return
+    }
     guard let lastCalendarRefreshAt, Date().timeIntervalSince(lastCalendarRefreshAt) > Self.calendarStaleAfterMenuOpen else {
       return
     }
@@ -2185,12 +2274,13 @@ final class StatusStore {
     if mockData != nil {
       let calendar = writableAppleCalendars.first(where: { $0.id == draft.calendarID })
       guard let calendar else { throw AppleCalendarServiceError.calendarNotWritable }
-      let startDate = draft.isAllDay ? Calendar.current.startOfDay(for: draft.startDate) : draft.startDate
+      let localCalendar = currentCalendar()
+      let startDate = draft.isAllDay ? localCalendar.startOfDay(for: draft.startDate) : draft.startDate
       let endDate: Date
       if draft.isAllDay {
-        let selectedEnd = Calendar.current.startOfDay(for: draft.endDate)
+        let selectedEnd = localCalendar.startOfDay(for: draft.endDate)
         guard selectedEnd >= startDate else { throw AppleCalendarServiceError.invalidDateRange }
-        endDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedEnd)
+        endDate = localCalendar.date(byAdding: .day, value: 1, to: selectedEnd)
           ?? selectedEnd.addingTimeInterval(24 * 60 * 60)
       } else {
         guard draft.endDate > draft.startDate else { throw AppleCalendarServiceError.invalidDateRange }
@@ -3233,8 +3323,8 @@ final class StatusStore {
       let trimmedNotes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
       let dueDate = draft.dueDate.map { date in
         draft.dueDateIncludesTime
-          ? AppleReminderDueDate.timed(date, timeZoneIdentifier: TimeZone.current.identifier)
-          : AppleReminderDueDate.dateOnly(from: date)
+          ? AppleReminderDueDate.timed(date, timeZoneIdentifier: displayTimeZone.identifier)
+          : AppleReminderDueDate.dateOnly(from: date, currentTimeZone: displayTimeZone)
       }
       created = AppleReminderItem(
         id: "mock-reminder-\(UUID().uuidString)",
@@ -3390,8 +3480,32 @@ final class StatusStore {
       queue: .main
     ) { [weak self] _ in
       Task { @MainActor in
-        self?.advanceClock()
+        self?.syncSystemTimeZoneIfNeeded(shouldRefreshCalendar: false)
+        self?.advanceClock(checkTimeZone: false)
         await self?.refresh()
+      }
+    }
+  }
+
+  /// Watches for system time zone and midnight day changes so displayed times and
+  /// today/tomorrow boundaries stay accurate without restarting the app.
+  private func observeSystemTimeChanges() {
+    timeZoneObserver = NotificationCenter.default.addObserver(
+      forName: .NSSystemTimeZoneDidChange,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        self?.syncSystemTimeZoneIfNeeded()
+      }
+    }
+    calendarDayObserver = NotificationCenter.default.addObserver(
+      forName: .NSCalendarDayChanged,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        self?.handleCalendarDayDidChange()
       }
     }
   }
@@ -4125,17 +4239,27 @@ final class StatusStore {
     )
   }
 
+  /// Computes exact DST-safe today, tomorrow, and day-after-tomorrow boundaries.
+  static func agendaDayBoundaries(
+    for now: Date,
+    calendar: Calendar
+  ) -> (todayStart: Date, tomorrowStart: Date, dayAfterTomorrow: Date) {
+    let todayInterval = calendar.dateInterval(of: .day, for: now)
+    let todayStart = todayInterval?.start ?? calendar.startOfDay(for: now)
+    let tomorrowStart = todayInterval?.end
+      ?? calendar.date(byAdding: .day, value: 1, to: todayStart)
+      ?? todayStart.addingTimeInterval(24 * 60 * 60)
+    let tomorrowInterval = calendar.dateInterval(of: .day, for: tomorrowStart)
+    let dayAfterTomorrow = tomorrowInterval?.end
+      ?? calendar.date(byAdding: .day, value: 1, to: tomorrowStart)
+      ?? tomorrowStart.addingTimeInterval(24 * 60 * 60)
+    return (todayStart, tomorrowStart, dayAfterTomorrow)
+  }
+
   /// Loads all enabled calendars, preserving successful results when individual sources fail.
   private func loadCalendarAgenda(now: Date = Date()) async -> CalendarAgendaLoadResult {
-    let calendar = Calendar.current
-    let todayStart = calendar.startOfDay(for: now)
-    let tomorrowStart = calendar.date(
-      byAdding: .day,
-      value: 1,
-      to: todayStart
-    ) ?? now.addingTimeInterval(24 * 60 * 60)
-    let dayAfterTomorrow = calendar.date(byAdding: .day, value: 1, to: tomorrowStart)
-      ?? tomorrowStart.addingTimeInterval(24 * 60 * 60)
+    let calendar = currentCalendar()
+    let (todayStart, tomorrowStart, dayAfterTomorrow) = Self.agendaDayBoundaries(for: now, calendar: calendar)
     let contexts = googleAccounts
       .filter(\.isConnected)
       .flatMap { status in
@@ -4311,17 +4435,11 @@ final class StatusStore {
 
   /// Rebuilds the visible agenda after a local source is disabled or disconnected.
   private func rebuildAgendaFromCachedSources(now: Date = Date()) {
-    let calendar = Calendar.current
-    let todayStart = calendar.startOfDay(for: now)
-    let tomorrowStart = calendar.date(
-      byAdding: .day,
-      value: 1,
-      to: todayStart
-    ) ?? now.addingTimeInterval(24 * 60 * 60)
-    let dayAfterTomorrow = calendar.date(byAdding: .day, value: 1, to: tomorrowStart)
-      ?? tomorrowStart.addingTimeInterval(24 * 60 * 60)
+    let calendar = currentCalendar()
+    let (todayStart, tomorrowStart, dayAfterTomorrow) = Self.agendaDayBoundaries(for: now, calendar: calendar)
+    let resolvedEvents = (googleSourceEvents + appleSourceEvents).map { $0.resolved(in: displayTimeZone) }
     let sections = CalendarEventItem.agendaSections(
-      from: googleSourceEvents + appleSourceEvents,
+      from: resolvedEvents,
       todayStart: todayStart,
       tomorrowStart: tomorrowStart,
       dayAfterTomorrow: dayAfterTomorrow,

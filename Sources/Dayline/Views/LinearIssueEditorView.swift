@@ -231,7 +231,7 @@ struct LinearIssueEditorView: View {
       }
     } else {
       Button {
-        draft.issue.dueDate = Calendar.current.startOfDay(for: Date())
+        draft.issue.dueDate = Calendar.autoupdatingCurrent.startOfDay(for: Date())
         isDueDatePickerPresented = true
       } label: {
         Label("Add due date", systemImage: "calendar")
@@ -539,7 +539,7 @@ struct LinearIssueEditorView: View {
   /// Binding for the due date field.
   private var dueDateBinding: Binding<Date> {
     Binding(
-      get: { draft.issue.dueDate ?? Calendar.current.startOfDay(for: Date()) },
+      get: { draft.issue.dueDate ?? Calendar.autoupdatingCurrent.startOfDay(for: Date()) },
       set: { draft.issue.dueDate = $0 }
     )
   }

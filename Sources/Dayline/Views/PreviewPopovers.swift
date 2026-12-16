@@ -5,6 +5,7 @@ import SwiftUI
 /// Detail preview for a hovered calendar event.
 struct EventPreviewPopover: View {
   let event: CalendarEventItem
+  var timeZone: TimeZone = .autoupdatingCurrent
 
   var body: some View {
     PreviewCard(title: event.title, subtitle: event.accessibilitySourceLabel) {
@@ -24,19 +25,7 @@ struct EventPreviewPopover: View {
 
   /// Compact start–end time range for the preview.
   private var timeRange: String {
-    if event.isAllDay {
-      let calendar = Calendar.current
-      let inclusiveEnd = Self.inclusiveAllDayEnd(for: event, calendar: calendar)
-      let startDay = event.startDate.formatted(date: .abbreviated, time: .omitted)
-      let endDay = inclusiveEnd.formatted(date: .abbreviated, time: .omitted)
-      return calendar.isDate(event.startDate, inSameDayAs: inclusiveEnd)
-        ? "\(startDay), all day"
-        : "\(startDay) – \(endDay), all day"
-    }
-    let start = event.startDate.formatted(date: .omitted, time: .shortened)
-    let end = event.endDate.formatted(date: .omitted, time: .shortened)
-    let day = event.startDate.formatted(date: .abbreviated, time: .omitted)
-    return "\(day), \(start) – \(end)"
+    DisplayFormatters.eventPreviewTimeRange(for: event, timeZone: timeZone)
   }
 
   /// Converts an exclusive all-day end into a display end without preceding the start.
@@ -149,6 +138,7 @@ private struct IssuePreviewDescription: View {
 /// Detail preview for an Apple Reminder.
 struct AppleReminderPreviewPopover: View {
   let reminder: AppleReminderItem
+  var timeZone: TimeZone = .autoupdatingCurrent
 
   var body: some View {
     PreviewCard(title: reminder.title, subtitle: reminder.listTitle) {
@@ -158,7 +148,7 @@ struct AppleReminderPreviewPopover: View {
       if let dueDate = reminder.dueDate {
         PreviewRow(
           label: "Due",
-          value: DisplayFormatters.appleReminderDueDate(dueDate),
+          value: DisplayFormatters.appleReminderDueDate(dueDate, timeZone: timeZone),
           systemImage: "calendar"
         )
       }

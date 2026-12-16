@@ -155,7 +155,7 @@ struct AppleReminderEditorView: View {
       .accessibilityIdentifier("reminderEditor.dueDate.remove")
     } else {
       Button {
-        draft.dueDate = Calendar.current.startOfDay(for: Date())
+        draft.dueDate = Calendar.autoupdatingCurrent.startOfDay(for: Date())
         isDueDatePickerPresented = true
       } label: {
         Label("Add due date", systemImage: "calendar")
@@ -198,9 +198,10 @@ struct AppleReminderEditorView: View {
         draft.dueDateIncludesTime = includesTime
         guard includesTime, let dueDate = draft.dueDate else { return }
         let now = Date()
-        let day = Calendar.current.dateComponents([.year, .month, .day], from: dueDate)
-        let time = Calendar.current.dateComponents([.hour, .minute], from: now)
-        draft.dueDate = Calendar.current.date(from: DateComponents(
+        let calendar = Calendar.autoupdatingCurrent
+        let day = calendar.dateComponents([.year, .month, .day], from: dueDate)
+        let time = calendar.dateComponents([.hour, .minute], from: now)
+        draft.dueDate = calendar.date(from: DateComponents(
           year: day.year,
           month: day.month,
           day: day.day,

@@ -24,14 +24,17 @@ final class MeetingAlertWindowController {
   func show(
     event: CalendarEventItem,
     snoozeMinutes: Int,
+    timeZone: TimeZone = .autoupdatingCurrent,
     onJoin: @escaping () -> Void,
     onSnooze: @escaping () -> Void,
     onDismiss: @escaping () -> Void
   ) {
     guard let screen = Self.activeScreen else { return }
+    let wasVisible = panel?.isVisible == true
     let rootView = MeetingAlertView(
       event: event,
       snoozeMinutes: snoozeMinutes,
+      timeZone: timeZone,
       onJoin: onJoin,
       onSnooze: onSnooze,
       onDismiss: onDismiss
@@ -63,7 +66,9 @@ final class MeetingAlertWindowController {
     alertPanel.setFrame(screen.frame, display: true)
     alertPanel.orderFrontRegardless()
     alertPanel.makeKey()
-    DaylineDiagnostics.record("Meeting alert window appeared", category: .lifecycle)
+    if !wasVisible {
+      DaylineDiagnostics.record("Meeting alert window appeared", category: .lifecycle)
+    }
   }
 
   /// Hides the alert while retaining its SwiftUI hierarchy for safe reuse.
