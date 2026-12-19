@@ -1,6 +1,42 @@
 {
   "releases": [
     {
+      "version": "0.2.12",
+      "date": "2026-12-19",
+      "new": [
+        {
+          "title": "Rebuilt in native AppKit",
+          "text": "Dayline now runs directly on native macOS AppKit with zero third-party frameworks. Idle memory drops by more than half, background wakeups drop to zero when idle, and the app bundle shrinks by roughly 3x while scrolling smoothly through large issue and reminder lists.",
+          "pr": 106
+        },
+        {
+          "title": "Cleaner menu bar popover",
+          "text": "The menu bar popover now uses native macOS popover styling without a bottom footer bar, Refresh button, or last-updated label. Settings moves to a compact gear icon in the top-right corner, an update icon appears beside it only when a new release is ready, and clicking the menu bar icon again closes the popover cleanly.",
+          "pr": 106
+        },
+        {
+          "title": "Lightweight built-in updater",
+          "text": "Replaced Sparkle with a native Ed25519-verified updater that checks signed appcast feeds, verifies archive and Apple code signatures before swapping the app, and installs updates from the header icon, Settings → General, or quietly on quit when automatic updates are enabled.",
+          "pr": 106
+        }
+      ],
+      "fixed": [
+        {
+          "title": "Cleaner hover and scrolling",
+          "text": "Scrolling over issues, reminders, or notes highlights only the single row under the pointer instead of leaving stale hover states behind, while keeping the tab bar steady with top and bottom scroll edge fades.",
+          "pr": 106
+        },
+        {
+          "text": "Multi-select label and assignee pickers keep their scroll position when toggling items in long lists, and Settings reopens on the last selected tab.",
+          "pr": 106
+        },
+        {
+          "text": "Snoozed full-screen meeting alerts now expire at the end of their snoozed grace window, and simultaneous meetings alert in sequence when one is dismissed or snoozed.",
+          "pr": 106
+        }
+      ]
+    },
+    {
       "version": "0.2.11",
       "date": "2026-12-16",
       "new": [],
