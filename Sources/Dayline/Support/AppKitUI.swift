@@ -559,12 +559,9 @@ private final class SegmentPillButton: NSButton {
   override var wantsUpdateLayer: Bool { true }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
+    guard !isHidden, alphaValue > 0 else { return nil }
     let local = convert(point, from: superview)
     return bounds.contains(local) ? self : nil
-  }
-
-  override func accessibilityChildren() -> [Any]? {
-    nil
   }
 
   override func updateLayer() {
