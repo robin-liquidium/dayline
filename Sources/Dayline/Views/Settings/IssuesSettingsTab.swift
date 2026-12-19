@@ -386,6 +386,7 @@ final class IssuesSettingsTabController: SettingsTabController {
     let teamID = store.linearIssueCreateDefaultTeamID
     guard !teamID.isEmpty else {
       linearLabels = []
+      refresh()
       return
     }
     do {
@@ -396,9 +397,11 @@ final class IssuesSettingsTabController: SettingsTabController {
          !labels.contains(where: { $0.id == store.linearIssueCreateDefaultLabelID }) {
         store.setLinearIssueCreateDefaultLabelID("")
       }
+      refresh()
     } catch {
       guard store.linearIssueCreateDefaultTeamID == teamID else { return }
       linearLabels = []
+      refresh()
     }
   }
 }

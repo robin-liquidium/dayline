@@ -188,21 +188,26 @@ private final class MeetingAlertContentView: NSView, NSAccessibilityGroup {
 
     var actionButtons: [NSView] = []
     if event.openURL != nil || event.calendarURL != nil {
-      let joinBtn = ClosureButton(title: event.hasMeetingLink ? "Join Meeting" : "Open Event", onPress: onJoin)
+      let joinTitle = event.hasMeetingLink ? "Join Meeting" : "Open Event"
+      let joinBtn = ClosureButton(title: joinTitle, onPress: onJoin)
       joinBtn.controlSize = .large
       joinBtn.keyEquivalent = "\r"
+      joinBtn.setAccessibilityLabel(joinTitle)
       joinBtn.setAccessibilityIdentifier("meetingAlert.join")
       actionButtons.append(joinBtn)
     }
 
-    let snoozeBtn = ClosureButton(title: "Snooze \(snoozeMinutes) min", onPress: onSnooze)
+    let snoozeTitle = "Snooze \(snoozeMinutes) min"
+    let snoozeBtn = ClosureButton(title: snoozeTitle, onPress: onSnooze)
     snoozeBtn.controlSize = .large
+    snoozeBtn.setAccessibilityLabel(snoozeTitle)
     snoozeBtn.setAccessibilityIdentifier("meetingAlert.snooze")
     actionButtons.append(snoozeBtn)
 
     let dismissBtn = ClosureButton(title: "Dismiss", onPress: onDismiss)
     dismissBtn.controlSize = .large
     dismissBtn.keyEquivalent = "\u{1b}"
+    dismissBtn.setAccessibilityLabel("Dismiss")
     dismissBtn.setAccessibilityIdentifier("meetingAlert.dismiss")
     actionButtons.append(dismissBtn)
 
@@ -265,6 +270,7 @@ private final class MeetingAlertContentView: NSView, NSAccessibilityGroup {
     let clockText = DisplayFormatters.clockTime(now, timeZone: timeZone)
     clockLabel.stringValue = clockText
     clockLabel.setAccessibilityValue(clockText)
+    clockLabel.cell?.setAccessibilityValue(clockText)
   }
 
   private static func roundedFont(size: CGFloat, weight: NSFont.Weight, monospacedDigits: Bool = false) -> NSFont {

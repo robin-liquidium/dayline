@@ -111,8 +111,8 @@ final class LinearIssueEditorWindowController: NSWindowController, NSWindowDeleg
     updateControls()
     Task {
       await loadTeamExtras()
-      await loadMilestones()
       applyOptionDefaults()
+      await loadMilestones()
       syncAllPickers()
       updateControls()
     }
@@ -580,8 +580,8 @@ final class LinearIssueEditorWindowController: NSWindowController, NSWindowDeleg
       optionError = optionError ?? error.localizedDescription.compactLine(limit: 160)
     }
     await loadTeamExtras()
-    await loadMilestones()
     applyOptionDefaults()
+    await loadMilestones()
     if let optionError {
       errorLabel.stringValue = optionError
       errorLabel.isHidden = false

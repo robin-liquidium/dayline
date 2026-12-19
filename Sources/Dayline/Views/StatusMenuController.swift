@@ -382,6 +382,7 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     visualEffect.addSubview(pinnedTabHeaderContainer)
 
     let sHeight = scrollMaskContainer.heightAnchor.constraint(equalToConstant: scrollContentHeight)
+    sHeight.priority = .defaultHigh
     scrollHeightConstraint = sHeight
     let pinnedTop = pinnedTabHeaderContainer.topAnchor.constraint(equalTo: scrollMaskContainer.topAnchor, constant: 0)
     pinnedTabTopConstraint = pinnedTop
@@ -879,7 +880,9 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     }.max() ?? 0
     let tabRows = store.activeMenuTab == nil ? 0 : CGFloat(max(longestTab, 1)) * workItemRowHeight + 52
     let estimated = 24 + setupRows + calendar + tabRows
-    return min(max(estimated, 220), 640)
+    let screenVisibleHeight = (visualEffect.window?.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.height ?? 900
+    let maxHeight = min(640, max(260, floor(screenVisibleHeight - 110)))
+    return min(max(estimated, 220), maxHeight)
   }
 
   // MARK: - Setup Section

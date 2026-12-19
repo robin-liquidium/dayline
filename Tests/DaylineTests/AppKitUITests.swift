@@ -33,6 +33,11 @@ struct AppKitUITests {
     #expect(findView(in: root, identifier: "settings.checkForUpdates") != nil)
     #expect(findView(in: root, identifier: "settings.exportDiagnostics") != nil)
 
+    let launchToggle = try #require(findView(in: root, identifier: "settings.launchAtLogin"))
+    root.layoutSubtreeIfNeeded()
+    let launchFrame = launchToggle.convert(launchToggle.bounds, to: root)
+    #expect(launchFrame.maxX <= root.bounds.width, "Settings controls must stay inside window width (got \(launchFrame.maxX) > \(root.bounds.width))")
+
     // Sidebar tabs expose keyboard focus, VoiceOver button role, and staticText child.
     let calendarTab = try #require(findView(in: root, identifier: "settings.tab.calendar"))
     #expect(calendarTab.acceptsFirstResponder)
@@ -41,7 +46,10 @@ struct AppKitUITests {
     let tabChildren = (calendarTab.accessibilityChildren() as? [NSView]) ?? []
     #expect(tabChildren.contains { ($0 as? NSTextField)?.stringValue == "Calendar" })
     #expect(calendarTab.accessibilityPerformPress())
-    #expect(findView(in: root, identifier: "settings.showsAllDayEvents") != nil)
+    let allDayToggle = try #require(findView(in: root, identifier: "settings.showsAllDayEvents"))
+    root.layoutSubtreeIfNeeded()
+    let allDayFrame = allDayToggle.convert(allDayToggle.bounds, to: root)
+    #expect(allDayFrame.maxX <= root.bounds.width, "Calendar tab controls must stay inside window width (got \(allDayFrame.maxX) > \(root.bounds.width))")
   }
 
   @Test func markdownTaskCheckboxesRenderAndToggleWithUndo() throws {

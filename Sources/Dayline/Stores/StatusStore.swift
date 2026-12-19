@@ -2500,12 +2500,16 @@ final class StatusStore {
   /// Temporarily hides the current alert until its configured snooze deadline.
   func snoozeMeetingAlert(minutes: Int) {
     guard let event = meetingAlertEvent else { return }
+    let now = Date()
     let snoozeMinutes = Self.clampedMeetingAlertSnoozeMinutes(minutes)
     let eventID = event.deduplicationKey ?? event.id
-    snoozedMeetingAlertUntilByEventID[eventID] = Date().addingTimeInterval(
+    snoozedMeetingAlertUntilByEventID[eventID] = now.addingTimeInterval(
       TimeInterval(snoozeMinutes * 60)
     )
     meetingAlertEvent = nil
+    currentClockDate = now
+    updateMeetingAlert()
+    scheduleMenuBarClockTimer(now: now)
     DaylineDiagnostics.record(
       "Meeting alert snoozed for \(snoozeMinutes) minutes",
       category: .interaction
@@ -2514,10 +2518,14 @@ final class StatusStore {
 
   /// Dismisses the full-screen meeting alert for the current event.
   func dismissMeetingAlert() {
+    let now = Date()
     if let event = meetingAlertEvent {
       dismissedMeetingAlertEventIDs.insert(event.deduplicationKey ?? event.id)
     }
     meetingAlertEvent = nil
+    currentClockDate = now
+    updateMeetingAlert()
+    scheduleMenuBarClockTimer(now: now)
   }
 
   /// Opens the current alert event's meeting link and dismisses the alert.

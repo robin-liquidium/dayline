@@ -120,13 +120,18 @@ enum AppKitUI {
     lineLimit: Int = 1,
     alignment: NSTextAlignment = .left
   ) -> NSTextField {
-    let field = NSTextField(labelWithString: text)
+    let field = lineLimit == 1
+      ? NSTextField(labelWithString: text)
+      : NSTextField(wrappingLabelWithString: text)
     field.font = font
     field.textColor = color
     field.alignment = alignment
     field.maximumNumberOfLines = lineLimit
     field.lineBreakMode = lineLimit == 1 ? .byTruncatingTail : .byWordWrapping
     field.cell?.truncatesLastVisibleLine = true
+    if lineLimit != 1 {
+      field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
     field.translatesAutoresizingMaskIntoConstraints = false
     return field
   }
@@ -142,14 +147,17 @@ enum AppKitUI {
     title: String,
     message: String,
     confirmationLabel: String,
-    action: () -> Void
+    action: @escaping () -> Void
   ) {
+    NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = title
     alert.informativeText = message
     alert.addButton(withTitle: confirmationLabel)
     alert.addButton(withTitle: "Cancel")
+    // Ensure confirmation alerts appear cleanly above menu bar NSPopover windows.
+    alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
     if alert.runModal() == .alertFirstButtonReturn {
       action()
     }

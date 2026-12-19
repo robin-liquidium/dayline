@@ -33,8 +33,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     self.updateService = updateService
     self.onClose = onClose
 
+    let screenHeight = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.height ?? 900
+    let initialHeight = min(720, max(560, floor(screenHeight - 40)))
     let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 800, height: 720),
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: initialHeight),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
       defer: false
@@ -49,7 +51,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
     buildUI()
     selectTab(.general)
-    window.setContentSize(NSSize(width: 800, height: 720))
+    window.setContentSize(NSSize(width: 800, height: initialHeight))
     window.initialFirstResponder = nil
 
     storeObserverToken = store.addObserver { [weak self] in
@@ -171,7 +173,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
       detailScroll.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
       detailScroll.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
       detailScroll.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-      detailDoc.widthAnchor.constraint(equalTo: detailScroll.widthAnchor),
+      detailDoc.widthAnchor.constraint(equalTo: detailScroll.contentView.widthAnchor),
     ])
   }
 
