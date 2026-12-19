@@ -16,6 +16,9 @@ final class FlippedClipView: NSClipView {
 /// Scroll view that suppresses horizontal and vertical scrollbars cleanly even
 /// when `AppleShowScrollBars=Always` is active in macOS or XCUITest.
 final class HiddenScrollerScrollView: NSScrollView {
+  /// Optional hook that can intercept and consume scroll-wheel events (e.g. horizontal row swipe).
+  var scrollWheelInterceptor: ((NSEvent) -> Bool)?
+
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     drawsBackground = false
@@ -33,10 +36,196 @@ final class HiddenScrollerScrollView: NSScrollView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  override func scrollWheel(with event: NSEvent) {
+    if scrollWheelInterceptor?(event) == true {
+      return
+    }
+    super.scrollWheel(with: event)
+  }
+
   override func tile() {
     super.tile()
     horizontalScroller?.isHidden = true
     verticalScroller?.isHidden = true
+  }
+}
+
+/// Axis-locking state machine for smooth horizontal swipe-to-reveal inside a vertical scroll view.
+/// Isolates gesture disambiguation, rubber-banding, snap velocity, and post-swipe momentum suppression
+/// so sloppy diagonal swipes never jitter the vertical list.
+struct SwipeRevealGestureEngine {
+  enum Axis: Equatable {
+    case undecided
+    case horizontal
+    case vertical
+  }
+
+  enum Action: Equatable {
+    /// Forward the scroll event to the enclosing vertical `NSScrollView`.
+    case forwardToScrollView(closeRevealed: Bool)
+    /// Swallow the event (e.g. undecided deadzone jitter or post-horizontal momentum).
+    case swallow
+    /// Update the active swipeable row's offset live during finger tracking.
+    case track(offset: CGFloat)
+    /// Animate the active swipeable row to its final resting offset (`0` or `revealWidth`).
+    case finish(targetOffset: CGFloat)
+  }
+
+  let revealWidth: CGFloat
+  private(set) var axis: Axis = .undecided
+  private(set) var lastLockedAxis: Axis = .undecided
+  private var accumX: CGFloat = 0
+  private var accumY: CGFloat = 0
+  private var dragStartOffset: CGFloat = 0
+  private var dragTotalX: CGFloat = 0
+  private var lastDeltaX: CGFloat = 0
+
+  /// Deadzone before locking gesture direction (points).
+  private let lockDistance: CGFloat = 4.5
+  /// Horizontal-to-vertical ratio threshold (~54 deg cone) so natural left swipes win cleanly.
+  private let horizontalBiasRatio: CGFloat = 0.72
+  /// Fraction of `revealWidth` required to snap open without a fast flick.
+  private let openThresholdFraction: CGFloat = 0.35
+  /// Final deltaX velocity threshold for quick flick open/close.
+  private let flickVelocityThreshold: CGFloat = 2.2
+
+  init(revealWidth: CGFloat = 52) {
+    self.revealWidth = revealWidth
+  }
+
+  mutating func reset() {
+    axis = .undecided
+    lastLockedAxis = .undecided
+    accumX = 0
+    accumY = 0
+    dragStartOffset = 0
+    dragTotalX = 0
+    lastDeltaX = 0
+  }
+
+  /// Applies gentle rubber-band damping beyond `[0, revealWidth]`.
+  func rubberBandOffset(for rawOffset: CGFloat) -> CGFloat {
+    if rawOffset <= 0 { return 0 }
+    if rawOffset <= revealWidth { return rawOffset }
+    let over = rawOffset - revealWidth
+    return revealWidth + min(14, over * 0.28)
+  }
+
+  /// Processes one scroll-wheel event and returns the action to perform.
+  mutating func handle(
+    deltaX: CGFloat,
+    deltaY: CGFloat,
+    phase: NSEvent.Phase,
+    momentumPhase: NSEvent.Phase,
+    hasTargetRow: Bool,
+    currentRowOffset: CGFloat,
+    hasAnyRevealedRow: Bool
+  ) -> Action {
+    // 1. Momentum phase after fingers lift: swallow completely if the gesture was horizontal.
+    if !momentumPhase.isEmpty {
+      if lastLockedAxis == .horizontal {
+        if momentumPhase.contains(.ended) || momentumPhase.contains(.cancelled) {
+          lastLockedAxis = .undecided
+        }
+        return .swallow
+      }
+      return .forwardToScrollView(closeRevealed: false)
+    }
+
+    // 2. Discrete scroll wheel / synthetic test scroll (no trackpad phases).
+    if phase.isEmpty {
+      if hasTargetRow && abs(deltaX) > abs(deltaY) && abs(deltaX) > 0.5 {
+        let target: CGFloat = deltaX < 0 ? revealWidth : 0
+        return .finish(targetOffset: target)
+      }
+      return .forwardToScrollView(closeRevealed: hasAnyRevealedRow && abs(deltaY) > 0.5)
+    }
+
+    // 3. Fingers touched trackpad: reset state and let NSScrollView halt any active vertical momentum.
+    if phase.contains(.mayBegin) {
+      axis = .undecided
+      accumX = 0
+      accumY = 0
+      dragTotalX = 0
+      lastDeltaX = 0
+      return .forwardToScrollView(closeRevealed: false)
+    }
+
+    if phase.contains(.began) {
+      axis = .undecided
+      accumX = 0
+      accumY = 0
+      dragStartOffset = currentRowOffset
+      dragTotalX = 0
+      lastDeltaX = 0
+    }
+
+    // 4. Gesture ended or cancelled.
+    if phase.contains(.ended) || phase.contains(.cancelled) {
+      let wasHorizontal = (axis == .horizontal)
+      axis = .undecided
+      accumX = 0
+      accumY = 0
+      if wasHorizontal {
+        let shouldOpen: Bool
+        if phase.contains(.cancelled) {
+          shouldOpen = currentRowOffset >= revealWidth * 0.5
+        } else if lastDeltaX < -flickVelocityThreshold {
+          shouldOpen = true
+        } else if lastDeltaX > flickVelocityThreshold {
+          shouldOpen = false
+        } else {
+          shouldOpen = currentRowOffset >= revealWidth * openThresholdFraction
+        }
+        return .finish(targetOffset: shouldOpen ? revealWidth : 0)
+      }
+      return .forwardToScrollView(closeRevealed: false)
+    }
+
+    // 5. Active movement (.began / .changed).
+    switch axis {
+    case .vertical:
+      return .forwardToScrollView(closeRevealed: false)
+
+    case .horizontal:
+      dragTotalX += deltaX
+      if abs(deltaX) > 0.1 {
+        lastDeltaX = deltaX
+      }
+      return .track(offset: rubberBandOffset(for: dragStartOffset - dragTotalX))
+
+    case .undecided:
+      accumX += deltaX
+      accumY += deltaY
+
+      guard hasTargetRow else {
+        if abs(accumX) >= 3 || abs(accumY) >= 3 {
+          axis = .vertical
+          lastLockedAxis = .vertical
+          return .forwardToScrollView(closeRevealed: hasAnyRevealedRow)
+        }
+        return .forwardToScrollView(closeRevealed: false)
+      }
+
+      if hypot(accumX, accumY) < lockDistance {
+        return .swallow
+      }
+
+      let isHorizontalIntent = abs(accumX) >= abs(accumY) * horizontalBiasRatio
+      let hasHorizontalMeaning = accumX < 0 || currentRowOffset > 0
+      if isHorizontalIntent && hasHorizontalMeaning {
+        axis = .horizontal
+        lastLockedAxis = .horizontal
+        dragStartOffset = currentRowOffset
+        dragTotalX = accumX
+        lastDeltaX = abs(deltaX) > 0.1 ? deltaX : accumX
+        return .track(offset: rubberBandOffset(for: dragStartOffset - dragTotalX))
+      }
+
+      axis = .vertical
+      lastLockedAxis = .vertical
+      return .forwardToScrollView(closeRevealed: hasAnyRevealedRow)
+    }
   }
 }
 
