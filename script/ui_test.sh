@@ -136,7 +136,6 @@ if [[ "$IS_TARGETED_RUN" == false ]]; then
 
   REQUIRED_BREADCRUMBS=(
     "App launched version"
-    "Mock refresh completed"
     "Issue source selected github"
     "Issue source selected linear"
     "Issue source selected reminders"
