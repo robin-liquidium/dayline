@@ -9,6 +9,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <description>Notarized stable releases of Dayline for macOS.</description>
         <language>en</language>
         <item>
+            <title>0.2.13</title>
+            <pubDate>Sat, 19 Dec 2026 23:28:27 +0000</pubDate>
+            <sparkle:version>145</sparkle:version>
+            <sparkle:shortVersionString>0.2.13</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/robin-liquidium/dayline/releases/download/v0.2.13/Dayline-0.2.13.app.zip" length="3053935" type="application/octet-stream" sparkle:edSignature="i1v9qsBDFfiRp9v4nB0Vc8bca8x7NL8Nb7Sy5joy0aJVC5GYWqCh56x7S+HeIz/+ad5OI5FRW1/wHal9BxO9Aw=="/>
+        </item>
+        <item>
             <title>0.2.12</title>
             <pubDate>Sat, 19 Dec 2026 22:26:14 +0000</pubDate>
             <sparkle:version>141</sparkle:version>
@@ -26,18 +35,9 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/robin-liquidium/dayline/releases/download/v0.2.11/Dayline-0.2.11.app.zip" length="5548390" type="application/octet-stream" sparkle:edSignature="15G0+i7KqeNQrNbr1uOADHhcOaBdXWouXder8jWISsi8J/cqD0JQSlib9xTlJOAFrXpMn88zt1NALwxurr7rBw=="/>
         </item>
-        <item>
-            <title>0.2.10</title>
-            <pubDate>Wed, 25 Nov 2026 20:07:53 +0000</pubDate>
-            <sparkle:version>133</sparkle:version>
-            <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/robin-liquidium/dayline/releases/download/v0.2.10/Dayline-0.2.10.app.zip" length="5530713" type="application/octet-stream" sparkle:edSignature="PPJE9sjaE2jWt3KADXVECtJt0rp+jvIGvR6brr5vrjT2UbOU1rtJuluGCTH1syxW0qmvAtImas9+K51lSaTNDg=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: MS1krr2hEO3ARQ1C+zMSUt1dZvEIPo09Y0KYRyZoM3A9FpcLdZOLcPjvxFfK870hgxrFFCzUN/n6HQ2tW9mlAA==
+edSignature: UWBr50nlOc9S6rasxBUZ8r5OGlpB2fhGcFs6zM6QfRq+77bMNAZQmtdHb0H6GwEM++5jNVNjilTgAWTPe4GGCg==
 length: 2705
 -->
