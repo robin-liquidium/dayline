@@ -258,7 +258,12 @@ final class UpdateService: NSObject {
   }
 
   private func performCheck(userInitiated: Bool) {
-    guard !operationInFlight else { return }
+    guard !operationInFlight else {
+      if !userInitiated {
+        scheduleNextAutomaticCheck(retryAfterFailure: true)
+      }
+      return
+    }
     guard let feedURL, let publicKey = publicKeyBase64, !publicKey.isEmpty else {
       if userInitiated {
         presentDialog(

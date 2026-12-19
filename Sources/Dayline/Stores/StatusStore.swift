@@ -426,8 +426,10 @@ final class StatusStore {
   var meetingAlertEnabled: Bool {
     didSet {
       UserDefaults.standard.set(meetingAlertEnabled, forKey: Self.meetingAlertEnabledKey)
+      let now = Date()
+      currentClockDate = now
       updateMeetingAlert()
-      scheduleMenuBarClockTimer()
+      scheduleMenuBarClockTimer(now: now)
       notifyObservers()
     }
   }
@@ -439,8 +441,10 @@ final class StatusStore {
         meetingAlertRequiresMeetingLink,
         forKey: Self.meetingAlertRequiresMeetingLinkKey
       )
+      let now = Date()
+      currentClockDate = now
       updateMeetingAlert()
-      scheduleMenuBarClockTimer()
+      scheduleMenuBarClockTimer(now: now)
       notifyObservers()
     }
   }
@@ -449,8 +453,10 @@ final class StatusStore {
   var meetingAlertLeadMinutes: Int {
     didSet {
       UserDefaults.standard.set(meetingAlertLeadMinutes, forKey: Self.meetingAlertLeadMinutesKey)
+      let now = Date()
+      currentClockDate = now
       updateMeetingAlert()
-      scheduleMenuBarClockTimer()
+      scheduleMenuBarClockTimer(now: now)
       notifyObservers()
     }
   }

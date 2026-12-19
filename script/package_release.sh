@@ -450,6 +450,11 @@ if [[ "$NOTARIZE" == true || "$PREPARE_NOTARIZATION" == true ]]; then
   fi
 fi
 
+if [[ "$APP_ONLY" == true ]] && [[ "$NOTARIZE" == true || "$PREPARE_NOTARIZATION" == true || "$PACKAGE_EXISTING" == true ]]; then
+  echo "--app-only cannot be combined with --notarize, --prepare-notarization, or --package-existing." >&2
+  exit 2
+fi
+
 if [[ "$PACKAGE_EXISTING" == true ]]; then
   if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "Missing preserved app bundle: $APP_BUNDLE" >&2
@@ -482,8 +487,13 @@ SUMMARY
   exit 0
 fi
 
-rm -rf "$RELEASE_DIR" "$ARTIFACT_DIR"
-mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$ARTIFACT_DIR"
+if [[ "$APP_ONLY" == true ]]; then
+  rm -rf "$RELEASE_DIR"
+  mkdir -p "$APP_MACOS" "$APP_RESOURCES"
+else
+  rm -rf "$RELEASE_DIR" "$ARTIFACT_DIR"
+  mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$ARTIFACT_DIR"
+fi
 
 swift build -c release -Xswiftc -Osize
 BUILD_PRODUCTS="$(swift build -c release -Xswiftc -Osize --show-bin-path)"
@@ -509,7 +519,6 @@ if [[ "$PREPARE_NOTARIZATION" == true ]]; then
 fi
 
 if [[ "$APP_ONLY" == true ]]; then
-  rm -rf "$ARTIFACT_DIR"
   if [[ "$INSTALL_APP" == true ]]; then
     install_app
   fi
