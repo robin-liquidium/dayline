@@ -1302,6 +1302,8 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
       } else {
         let specs: [VirtualizedRowSpec] = store.issues.map { issue in
           let target = IssueActionTarget.linear(issue.id)
+          let store = self.store
+          let closeMenu = self.onCloseMenu
           return VirtualizedRowSpec(key: "issue:\(target.key)") { [weak self] in
             guard let self else { return NSView() }
             return LinearIssueRowView(
@@ -1317,9 +1319,9 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
               onClick: { [weak self] modifiers in
                 self?.store.activateIssue(target, url: issue.url, modifiers: modifiers)
               },
-              onCancel: { [weak self] in
-                guard let self else { return }
-                Task { await self.store.cancelLinearIssue(issueID: issue.id) }
+              onBeforeConfirm: closeMenu,
+              onCancel: {
+                Task { await store.cancelLinearIssue(issueID: issue.id) }
               }
             )
           }
@@ -1365,6 +1367,8 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
       } else {
         let specs: [VirtualizedRowSpec] = store.appleReminders.map { reminder in
           let target = IssueActionTarget.reminder(reminder.id)
+          let store = self.store
+          let closeMenu = self.onCloseMenu
           return VirtualizedRowSpec(key: "issue:\(target.key)") { [weak self] in
             guard let self else { return NSView() }
             return AppleReminderRowView(
@@ -1377,13 +1381,12 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
                 self?.store.setHoveredIssue(target)
                 _ = self?.store.presentPreviewForHovered()
               },
-              onComplete: { [weak self] in
-                guard let self else { return }
-                Task { await self.store.completeAppleReminder(id: reminder.id) }
+              onBeforeConfirm: closeMenu,
+              onComplete: {
+                Task { await store.completeAppleReminder(id: reminder.id) }
               },
-              onDelete: { [weak self] in
-                guard let self else { return }
-                Task { await self.store.deleteAppleReminder(id: reminder.id) }
+              onDelete: {
+                Task { await store.deleteAppleReminder(id: reminder.id) }
               }
             )
           }
@@ -1398,7 +1401,9 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
         setStaticListView(buildMessageRow(title: "No notes", detail: nil))
       } else {
         let specs: [VirtualizedRowSpec] = store.notes.map { note in
-          VirtualizedRowSpec(key: "note:\(note.id)") { [weak self] in
+          let store = self.store
+          let closeMenu = self.onCloseMenu
+          return VirtualizedRowSpec(key: "note:\(note.id)") { [weak self] in
             guard let self else { return NSView() }
             return NoteRowView(
               note: note,
@@ -1409,8 +1414,9 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
               onOpen: { [weak self] in
                 self?.onOpenNote(.existing(note.id))
               },
-              onDelete: { [weak self] in
-                self?.store.deleteLocalNote(id: note.id)
+              onBeforeConfirm: closeMenu,
+              onDelete: {
+                store.deleteLocalNote(id: note.id)
               }
             )
           }
@@ -2337,6 +2343,7 @@ private func makeCompactDestructiveActionButton(
   accessibilityIdentifier: String,
   confirmationTitle: String,
   confirmationMessage: String,
+  onBeforeConfirm: @escaping () -> Void,
   action: @escaping () -> Void
 ) -> NSView {
   let circle = NSView()
@@ -2351,12 +2358,15 @@ private func makeCompactDestructiveActionButton(
   circle.addSubview(icon)
 
   let actionBtn = ClosureButton(title: "") {
-    AppKitUI.confirmDestructiveAction(
-      title: confirmationTitle,
-      message: confirmationMessage,
-      confirmationLabel: accessibilityLabel,
-      action: action
-    )
+    onBeforeConfirm()
+    DispatchQueue.main.async {
+      AppKitUI.confirmDestructiveAction(
+        title: confirmationTitle,
+        message: confirmationMessage,
+        confirmationLabel: accessibilityLabel,
+        action: action
+      )
+    }
   }
   actionBtn.isBordered = false
   actionBtn.title = ""
@@ -2475,6 +2485,7 @@ private final class LinearIssueRowView: InteractiveRowContainer {
     isUpdating: Bool,
     onHover: @escaping (Bool) -> Void,
     onClick: @escaping (NSEvent.ModifierFlags) -> Void,
+    onBeforeConfirm: @escaping () -> Void,
     onCancel: @escaping () -> Void
   ) {
     super.init(
@@ -2487,6 +2498,7 @@ private final class LinearIssueRowView: InteractiveRowContainer {
           accessibilityIdentifier: "linear.cancel.\(issue.id)",
           confirmationTitle: "Cancel issue?",
           confirmationMessage: "Move \(issue.id) to its canceled Linear state.",
+          onBeforeConfirm: onBeforeConfirm,
           action: onCancel
         )
       }
@@ -2497,12 +2509,15 @@ private final class LinearIssueRowView: InteractiveRowContainer {
     self.contextMenuProvider = {
       let menu = NSMenu()
       let item = ClosureMenuItem(title: "Cancel Issue", symbol: "xmark.circle") {
-        AppKitUI.confirmDestructiveAction(
-          title: "Cancel issue?",
-          message: "Move \(issue.id) to its canceled Linear state.",
-          confirmationLabel: "Cancel Linear issue",
-          action: onCancel
-        )
+        onBeforeConfirm()
+        DispatchQueue.main.async {
+          AppKitUI.confirmDestructiveAction(
+            title: "Cancel issue?",
+            message: "Move \(issue.id) to its canceled Linear state.",
+            confirmationLabel: "Cancel Linear issue",
+            action: onCancel
+          )
+        }
       }
       item.setAccessibilityIdentifier("linear.cancelContext.\(issue.id)")
       menu.addItem(item)
@@ -2610,6 +2625,7 @@ private final class AppleReminderRowView: InteractiveRowContainer {
     store: StatusStore,
     onHover: @escaping (Bool) -> Void,
     onClick: @escaping () -> Void,
+    onBeforeConfirm: @escaping () -> Void,
     onComplete: @escaping () -> Void,
     onDelete: @escaping () -> Void
   ) {
@@ -2624,6 +2640,7 @@ private final class AppleReminderRowView: InteractiveRowContainer {
           accessibilityIdentifier: "reminders.delete.\(reminder.id)",
           confirmationTitle: "Delete reminder?",
           confirmationMessage: "Delete \(reminder.title.compactLine(limit: 64)) from Apple Reminders.",
+          onBeforeConfirm: onBeforeConfirm,
           action: onDelete
         )
       } : nil
@@ -2638,12 +2655,15 @@ private final class AppleReminderRowView: InteractiveRowContainer {
         menu.addItem(completeItem)
 
         let deleteItem = ClosureMenuItem(title: "Delete Reminder", symbol: "trash") {
-          AppKitUI.confirmDestructiveAction(
-            title: "Delete reminder?",
-            message: "Delete \(reminder.title.compactLine(limit: 64)) from Apple Reminders.",
-            confirmationLabel: "Delete Apple Reminder",
-            action: onDelete
-          )
+          onBeforeConfirm()
+          DispatchQueue.main.async {
+            AppKitUI.confirmDestructiveAction(
+              title: "Delete reminder?",
+              message: "Delete \(reminder.title.compactLine(limit: 64)) from Apple Reminders.",
+              confirmationLabel: "Delete Apple Reminder",
+              action: onDelete
+            )
+          }
         }
         deleteItem.setAccessibilityIdentifier("reminders.deleteContext.\(reminder.id)")
         menu.addItem(deleteItem)
@@ -2687,6 +2707,21 @@ private final class AppleReminderRowView: InteractiveRowContainer {
     contentHost.setAccessibilityRole(.button)
     contentHost.setAccessibilityLabel(parts.joined(separator: ", "))
     contentHost.setAccessibilityIdentifier("reminders.issue.\(reminder.id)")
+    if reminder.allowsModifications {
+      var actions: [NSAccessibilityCustomAction] = [
+        NSAccessibilityCustomAction(name: "Change priority") {
+          store.setHoveredIssue(target)
+          return store.presentPriorityPickerForHoveredIssue()
+        }
+      ]
+      if !reminder.isRecurring {
+        actions.append(NSAccessibilityCustomAction(name: "Change due date") {
+          store.setHoveredIssue(target)
+          return store.presentDueDatePickerForHoveredIssue()
+        })
+      }
+      contentHost.setAccessibilityCustomActions(actions)
+    }
   }
 }
 
@@ -2698,6 +2733,7 @@ private final class NoteRowView: InteractiveRowContainer {
     timeZone: TimeZone,
     onHover: @escaping (Bool) -> Void,
     onOpen: @escaping () -> Void,
+    onBeforeConfirm: @escaping () -> Void,
     onDelete: @escaping () -> Void
   ) {
     super.init(
@@ -2710,6 +2746,7 @@ private final class NoteRowView: InteractiveRowContainer {
           accessibilityIdentifier: "notes.delete.\(note.id)",
           confirmationTitle: "Delete note?",
           confirmationMessage: "Delete \(note.title.compactLine(limit: 64)) from local notes.",
+          onBeforeConfirm: onBeforeConfirm,
           action: onDelete
         )
       }
@@ -2719,12 +2756,15 @@ private final class NoteRowView: InteractiveRowContainer {
     self.contextMenuProvider = {
       let menu = NSMenu()
       let item = ClosureMenuItem(title: "Delete Note", symbol: "trash") {
-        AppKitUI.confirmDestructiveAction(
-          title: "Delete note?",
-          message: "Delete \(note.title.compactLine(limit: 64)) from local notes.",
-          confirmationLabel: "Delete note",
-          action: onDelete
-        )
+        onBeforeConfirm()
+        DispatchQueue.main.async {
+          AppKitUI.confirmDestructiveAction(
+            title: "Delete note?",
+            message: "Delete \(note.title.compactLine(limit: 64)) from local notes.",
+            confirmationLabel: "Delete note",
+            action: onDelete
+          )
+        }
       }
       item.setAccessibilityIdentifier("notes.deleteContext.\(note.id)")
       menu.addItem(item)

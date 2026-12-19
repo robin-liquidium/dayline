@@ -5,11 +5,13 @@ import Foundation
 /// Lazily constructed on open and completely released when closed.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate {
+  private static var lastSelectedTab: SettingsTab = .general
+
   private let store: StatusStore
   private let updateService: UpdateService
   private let onClose: () -> Void
 
-  private var selectedTab: SettingsTab = .general
+  private var selectedTab: SettingsTab = SettingsWindowController.lastSelectedTab
   private var searchText = ""
   private var storeObserverToken: UUID?
   private var updateObserverToken: UUID?
@@ -50,7 +52,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     window.delegate = self
 
     buildUI()
-    selectTab(.general)
+    selectTab(selectedTab)
     window.setContentSize(NSSize(width: 800, height: initialHeight))
     window.initialFirstResponder = nil
 
@@ -179,6 +181,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
   private func selectTab(_ tab: SettingsTab) {
     selectedTab = tab
+    Self.lastSelectedTab = tab
     for (candidate, btn) in sidebarButtons {
       btn.isSelectedTab = (candidate == tab && trimmedQuery.isEmpty)
     }

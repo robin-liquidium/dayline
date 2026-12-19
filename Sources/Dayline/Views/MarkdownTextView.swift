@@ -393,7 +393,8 @@ final class MarkdownTextView: NSTextView {
     let hasTrailingNewline = block.hasSuffix("\n")
     let editableLines = hasTrailingNewline ? Array(lines.dropLast()) : lines
 
-    let allPrefixed = editableLines.allSatisfy { $0.isEmpty || $0.hasPrefix(prefix) }
+    let hasPrefixedLine = editableLines.contains { $0.hasPrefix(prefix) }
+    let allPrefixed = hasPrefixedLine && editableLines.allSatisfy { $0.isEmpty || $0.hasPrefix(prefix) }
     let transformed = editableLines.map { line -> String in
       if allPrefixed {
         return line.hasPrefix(prefix) ? String(line.dropFirst(prefix.count)) : line

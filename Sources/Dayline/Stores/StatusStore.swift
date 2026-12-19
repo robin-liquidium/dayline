@@ -719,14 +719,18 @@ final class StatusStore {
     let published = menuBarClockDate
     let calendar = currentCalendar()
     let dayChanged = !calendar.isDate(now, inSameDayAs: published)
+    let hadExpiredEvent = checkTimeZone && events.contains { !$0.isAllDay && $0.endDate <= now }
+    if checkTimeZone, dayChanged || hadExpiredEvent {
+      rebuildAgendaFromCachedSources(now: now, pruneEnded: hadExpiredEvent)
+    }
     if forcePublish
       || dayChanged
+      || hadExpiredEvent
       || menuBarEventText(at: now) != menuBarEventText(at: published)
       || happeningEventIDs(at: now) != happeningEventIDs(at: published) {
       menuBarClockDate = now
     }
     if checkTimeZone, dayChanged {
-      rebuildAgendaFromCachedSources(now: now)
       if mockData == nil {
         Task { await self.refreshCalendarOnly() }
       }
@@ -4770,11 +4774,14 @@ final class StatusStore {
     )
   }
 
-  /// Rebuilds the visible agenda after a local source is disabled or disconnected.
-  private func rebuildAgendaFromCachedSources(now: Date = Date()) {
+  /// Rebuilds the visible agenda after a local source changes or an event ends.
+  private func rebuildAgendaFromCachedSources(now: Date = Date(), pruneEnded: Bool = false) {
     let calendar = currentCalendar()
     let (todayStart, tomorrowStart, dayAfterTomorrow) = Self.agendaDayBoundaries(for: now, calendar: calendar)
-    let resolvedEvents = (googleSourceEvents + appleSourceEvents).map { $0.resolved(in: displayTimeZone) }
+    var resolvedEvents = (googleSourceEvents + appleSourceEvents).map { $0.resolved(in: displayTimeZone) }
+    if pruneEnded {
+      resolvedEvents.removeAll { !$0.isAllDay && $0.endDate <= now }
+    }
     let sections = CalendarEventItem.agendaSections(
       from: resolvedEvents,
       todayStart: todayStart,

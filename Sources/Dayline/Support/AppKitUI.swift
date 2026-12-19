@@ -558,6 +558,15 @@ private final class SegmentPillButton: NSButton {
 
   override var wantsUpdateLayer: Bool { true }
 
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let local = convert(point, from: superview)
+    return bounds.contains(local) ? self : nil
+  }
+
+  override func accessibilityChildren() -> [Any]? {
+    nil
+  }
+
   override func updateLayer() {
     super.updateLayer()
     layer?.cornerRadius = bounds.height / 2

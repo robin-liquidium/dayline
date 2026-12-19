@@ -200,6 +200,13 @@ struct AppKitUITests {
 
     #expect(findView(in: contentView, identifier: "dayline.refresh") == nil)
     #expect(findView(in: contentView, identifier: "dayline.quit") == nil)
+
+    // Selected segmented tab must hit-test to itself (never obscured by its NSGlassEffectView).
+    contentView.frame = NSRect(x: 0, y: 0, width: 400, height: 600)
+    contentView.layoutSubtreeIfNeeded()
+    let linearTab = try #require(findView(in: contentView, identifier: "issues.source.linear"))
+    let tabCenterInSuperview = NSPoint(x: linearTab.frame.midX, y: linearTab.frame.midY)
+    #expect(linearTab.hitTest(tabCenterInSuperview) === linearTab)
   }
 
   private func findView(in root: NSView, identifier: String) -> NSView? {
