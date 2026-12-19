@@ -522,6 +522,7 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
       deltaY: event.scrollingDeltaY,
       phase: event.phase,
       momentumPhase: event.momentumPhase,
+      timestamp: event.timestamp,
       hasTargetRow: targetRow != nil,
       currentRowOffset: targetRow?.currentRevealOffset ?? 0,
       hasAnyRevealedRow: (swipeRevealedRow?.currentRevealOffset ?? 0) > 0
@@ -2310,7 +2311,12 @@ private class InteractiveRowContainer: NSView {
   private(set) var isHovered = false
 
   var supportsSwipeReveal: Bool { revealActionBuilder != nil }
-  var currentRevealOffset: CGFloat { revealOffset }
+  var currentRevealOffset: CGFloat {
+    if let presentation = contentHost.layer?.presentation() {
+      return max(0, -presentation.frame.origin.x)
+    }
+    return revealOffset
+  }
 
   func setHovered(_ hovered: Bool) {
     guard isHovered != hovered else { return }
@@ -2406,16 +2412,20 @@ private class InteractiveRowContainer: NSView {
   /// Smoothly snaps the row to `0` (closed) or `destructiveRevealWidth` (open).
   func setRevealOffset(_ offset: CGFloat, animated: Bool) {
     let target = min(max(offset, 0), destructiveRevealWidth)
-    let previous = revealOffset
+    let visibleStart = currentRevealOffset
     revealAnimationGeneration += 1
     let generation = revealAnimationGeneration
 
+    contentHost.layer?.removeAllAnimations()
+    revealButton?.layer?.removeAllAnimations()
+    positionSwipeViews(offset: visibleStart)
+
     if target > 0 {
-      ensureRevealButtonMounted(initialOffset: previous)
+      ensureRevealButtonMounted(initialOffset: visibleStart)
     }
     revealOffset = target
 
-    guard animated && (abs(target - previous) > 0.25 || (target == 0 && revealButton != nil)) else {
+    guard animated && (abs(target - visibleStart) > 0.25 || (target == 0 && revealButton != nil)) else {
       positionSwipeViews(offset: target)
       if target == 0, let btn = revealButton {
         btn.removeFromSuperview()

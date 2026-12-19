@@ -79,6 +79,7 @@ struct SwipeRevealGestureEngine {
   private var dragStartOffset: CGFloat = 0
   private var dragTotalX: CGFloat = 0
   private var lastDeltaX: CGFloat = 0
+  private var lastMovementTimestamp: TimeInterval = 0
 
   /// Deadzone before locking gesture direction (points).
   private let lockDistance: CGFloat = 4.5
@@ -88,6 +89,8 @@ struct SwipeRevealGestureEngine {
   private let openThresholdFraction: CGFloat = 0.35
   /// Final deltaX velocity threshold for quick flick open/close.
   private let flickVelocityThreshold: CGFloat = 2.2
+  /// Maximum age (seconds) for a movement sample to count as a release flick.
+  private let flickRecencyWindow: TimeInterval = 0.08
 
   init(revealWidth: CGFloat = 52) {
     self.revealWidth = revealWidth
@@ -101,6 +104,7 @@ struct SwipeRevealGestureEngine {
     dragStartOffset = 0
     dragTotalX = 0
     lastDeltaX = 0
+    lastMovementTimestamp = 0
   }
 
   /// Applies gentle rubber-band damping beyond `[0, revealWidth]`.
@@ -117,6 +121,7 @@ struct SwipeRevealGestureEngine {
     deltaY: CGFloat,
     phase: NSEvent.Phase,
     momentumPhase: NSEvent.Phase,
+    timestamp: TimeInterval,
     hasTargetRow: Bool,
     currentRowOffset: CGFloat,
     hasAnyRevealedRow: Bool
@@ -148,6 +153,7 @@ struct SwipeRevealGestureEngine {
       accumY = 0
       dragTotalX = 0
       lastDeltaX = 0
+      lastMovementTimestamp = 0
       return .forwardToScrollView(closeRevealed: false)
     }
 
@@ -158,6 +164,7 @@ struct SwipeRevealGestureEngine {
       dragStartOffset = currentRowOffset
       dragTotalX = 0
       lastDeltaX = 0
+      lastMovementTimestamp = 0
     }
 
     // 4. Gesture ended or cancelled.
@@ -167,12 +174,14 @@ struct SwipeRevealGestureEngine {
       accumX = 0
       accumY = 0
       if wasHorizontal {
+        let hasFreshFlick = lastMovementTimestamp > 0 && (timestamp - lastMovementTimestamp) <= flickRecencyWindow
+        let effectiveFlickX = hasFreshFlick ? lastDeltaX : 0
         let shouldOpen: Bool
         if phase.contains(.cancelled) {
           shouldOpen = currentRowOffset >= revealWidth * 0.5
-        } else if lastDeltaX < -flickVelocityThreshold {
+        } else if effectiveFlickX < -flickVelocityThreshold {
           shouldOpen = true
-        } else if lastDeltaX > flickVelocityThreshold {
+        } else if effectiveFlickX > flickVelocityThreshold {
           shouldOpen = false
         } else {
           shouldOpen = currentRowOffset >= revealWidth * openThresholdFraction
@@ -191,6 +200,9 @@ struct SwipeRevealGestureEngine {
       dragTotalX += deltaX
       if abs(deltaX) > 0.1 {
         lastDeltaX = deltaX
+        lastMovementTimestamp = timestamp
+      } else if lastMovementTimestamp > 0 && (timestamp - lastMovementTimestamp) > flickRecencyWindow {
+        lastDeltaX = 0
       }
       return .track(offset: rubberBandOffset(for: dragStartOffset - dragTotalX))
 
@@ -219,6 +231,7 @@ struct SwipeRevealGestureEngine {
         dragStartOffset = currentRowOffset
         dragTotalX = accumX
         lastDeltaX = abs(deltaX) > 0.1 ? deltaX : accumX
+        lastMovementTimestamp = timestamp
         return .track(offset: rubberBandOffset(for: dragStartOffset - dragTotalX))
       }
 

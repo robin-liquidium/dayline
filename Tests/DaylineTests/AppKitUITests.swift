@@ -220,6 +220,7 @@ struct AppKitUITests {
         deltaY: 0,
         phase: .mayBegin,
         momentumPhase: [],
+        timestamp: 1.00,
         hasTargetRow: true,
         currentRowOffset: currentOffset,
         hasAnyRevealedRow: false
@@ -233,6 +234,7 @@ struct AppKitUITests {
         deltaY: 2.0,
         phase: .began,
         momentumPhase: [],
+        timestamp: 1.01,
         hasTargetRow: true,
         currentRowOffset: currentOffset,
         hasAnyRevealedRow: false
@@ -245,6 +247,7 @@ struct AppKitUITests {
       deltaY: 4.0,
       phase: .changed,
       momentumPhase: [],
+      timestamp: 1.02,
       hasTargetRow: true,
       currentRowOffset: currentOffset,
       hasAnyRevealedRow: false
@@ -259,6 +262,7 @@ struct AppKitUITests {
       deltaY: 30.0,
       phase: .changed,
       momentumPhase: [],
+      timestamp: 1.03,
       hasTargetRow: true,
       currentRowOffset: currentOffset,
       hasAnyRevealedRow: false
@@ -272,6 +276,7 @@ struct AppKitUITests {
       deltaY: 0,
       phase: .changed,
       momentumPhase: [],
+      timestamp: 1.04,
       hasTargetRow: true,
       currentRowOffset: currentOffset,
       hasAnyRevealedRow: false
@@ -291,6 +296,7 @@ struct AppKitUITests {
         deltaY: 0,
         phase: .ended,
         momentumPhase: [],
+        timestamp: 1.05,
         hasTargetRow: true,
         currentRowOffset: currentOffset,
         hasAnyRevealedRow: false
@@ -304,6 +310,7 @@ struct AppKitUITests {
         deltaY: 14.0,
         phase: [],
         momentumPhase: .changed,
+        timestamp: 1.06,
         hasTargetRow: true,
         currentRowOffset: 52,
         hasAnyRevealedRow: true
@@ -315,10 +322,54 @@ struct AppKitUITests {
         deltaY: 0,
         phase: [],
         momentumPhase: .ended,
+        timestamp: 1.08,
         hasTargetRow: true,
         currentRowOffset: 52,
         hasAnyRevealedRow: true
       ) == .swallow
+    )
+  }
+
+  @Test func swipeRevealExpiresFlickVelocityAfterPauseBeforeRelease() {
+    var engine = SwipeRevealGestureEngine(revealWidth: 52)
+
+    // Fast initial nudge of 6pt (< 35% of 52pt).
+    let track = engine.handle(
+      deltaX: -6.0,
+      deltaY: 0,
+      phase: .began,
+      momentumPhase: [],
+      timestamp: 2.00,
+      hasTargetRow: true,
+      currentRowOffset: 0,
+      hasAnyRevealedRow: false
+    )
+    #expect(track == .track(offset: 6.0))
+
+    // User pauses fingers for 200ms without moving before releasing.
+    _ = engine.handle(
+      deltaX: 0,
+      deltaY: 0,
+      phase: .changed,
+      momentumPhase: [],
+      timestamp: 2.20,
+      hasTargetRow: true,
+      currentRowOffset: 6.0,
+      hasAnyRevealedRow: false
+    )
+
+    // Stale flick velocity must expire, falling back to the 35% distance threshold -> snap closed.
+    #expect(
+      engine.handle(
+        deltaX: 0,
+        deltaY: 0,
+        phase: .ended,
+        momentumPhase: [],
+        timestamp: 2.22,
+        hasTargetRow: true,
+        currentRowOffset: 6.0,
+        hasAnyRevealedRow: false
+      ) == .finish(targetOffset: 0)
     )
   }
 
@@ -331,6 +382,7 @@ struct AppKitUITests {
       deltaY: -10,
       phase: .began,
       momentumPhase: [],
+      timestamp: 3.00,
       hasTargetRow: true,
       currentRowOffset: 0,
       hasAnyRevealedRow: true
@@ -342,6 +394,7 @@ struct AppKitUITests {
         deltaY: -12,
         phase: .changed,
         momentumPhase: [],
+        timestamp: 3.01,
         hasTargetRow: true,
         currentRowOffset: 0,
         hasAnyRevealedRow: false
@@ -355,6 +408,7 @@ struct AppKitUITests {
         deltaY: 0,
         phase: [],
         momentumPhase: [],
+        timestamp: 3.02,
         hasTargetRow: true,
         currentRowOffset: 0,
         hasAnyRevealedRow: false
@@ -366,6 +420,7 @@ struct AppKitUITests {
         deltaY: 0,
         phase: [],
         momentumPhase: [],
+        timestamp: 3.03,
         hasTargetRow: true,
         currentRowOffset: 52,
         hasAnyRevealedRow: true
