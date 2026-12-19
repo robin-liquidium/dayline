@@ -210,12 +210,26 @@ actor OAuthSession {
 
   /// Performs an authorized request, refreshing and retrying once on 401.
   func authorizedData(for request: URLRequest) async throws -> Data {
+    let result = try await authorizedConditionalData(for: request, etag: nil)
+    return result.data ?? Data()
+  }
+
+  /// Performs an authorized request with optional `If-None-Match` ETag validation.
+  /// Returns `data == nil` on HTTP 304 Not Modified.
+  func authorizedConditionalData(
+    for request: URLRequest,
+    etag: String?
+  ) async throws -> (data: Data?, etag: String?) {
+    var conditionalRequest = request
+    if let etag, !etag.isEmpty {
+      conditionalRequest.setValue(etag, forHTTPHeaderField: "If-None-Match")
+    }
     let firstToken = try await validAccessToken()
-    var (data, response) = try await perform(request, accessToken: firstToken)
+    var (data, response) = try await perform(conditionalRequest, accessToken: firstToken)
 
     if response.statusCode == 401 {
       let refreshedToken = try await forceRefreshedAccessToken()
-      (data, response) = try await perform(request, accessToken: refreshedToken)
+      (data, response) = try await perform(conditionalRequest, accessToken: refreshedToken)
 
       guard response.statusCode != 401 else {
         invalidateCredentials()
@@ -223,12 +237,16 @@ actor OAuthSession {
       }
     }
 
+    if response.statusCode == 304 {
+      return (nil, response.value(forHTTPHeaderField: "ETag") ?? etag)
+    }
+
     guard (200..<300).contains(response.statusCode) else {
       let detail = String(data: data, encoding: .utf8)?.compactLine(limit: 160) ?? ""
       throw OAuthError.httpError(response.statusCode, detail)
     }
 
-    return data
+    return (data, response.value(forHTTPHeaderField: "ETag"))
   }
 
   /// Returns a usable access token, refreshing when expired.
@@ -303,7 +321,7 @@ actor OAuthSession {
       "token": token,
       "client_id": provider.clientID
     ])
-    _ = try? await URLSession.shared.data(for: request)
+    _ = try? await EphemeralHTTP.shared.data(for: request)
   }
 
   /// Sends a form-encoded request to the provider token endpoint.
@@ -314,7 +332,7 @@ actor OAuthSession {
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.httpBody = Self.formEncoded(parameters)
 
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await EphemeralHTTP.shared.data(for: request)
     let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
     do {
@@ -347,7 +365,7 @@ actor OAuthSession {
   private func perform(_ request: URLRequest, accessToken: String) async throws -> (Data, HTTPURLResponse) {
     var authorizedRequest = request
     authorizedRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-    let (data, response) = try await URLSession.shared.data(for: authorizedRequest)
+    let (data, response) = try await EphemeralHTTP.shared.data(for: authorizedRequest)
 
     guard let httpResponse = response as? HTTPURLResponse else {
       throw OAuthError.invalidCallback

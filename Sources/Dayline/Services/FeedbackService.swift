@@ -30,7 +30,7 @@ struct FeedbackService {
     request.setValue("Dayline", forHTTPHeaderField: "User-Agent")
     request.httpBody = try JSONEncoder().encode(submission)
 
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await EphemeralHTTP.shared.data(for: request)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw FeedbackServiceError.invalidResponse
     }

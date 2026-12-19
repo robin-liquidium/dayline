@@ -32,12 +32,11 @@ swift build
 BUILD_BINARY="$(swift build --show-bin-path)/Dayline"
 
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS"
+mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
 cp "$ICON_SOURCE" "$APP_RESOURCES/DaylineIcon.icns"
 cp "$WORDMARK_SOURCE" "$APP_RESOURCES/DaylineWordmark.pdf"
-/usr/bin/ditto "$(swift build --show-bin-path)/Sparkle.framework" "$APP_FRAMEWORKS/Sparkle.framework"
 
 cat >"$INFO_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

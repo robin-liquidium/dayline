@@ -1,0 +1,220 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Dayline
+
+/// Fast, non-blocking headless AppKit UI integration tests (zero mouse/keyboard hijacking,
+/// zero focus stealing, zero extra disk space).
+@MainActor
+struct AppKitUITests {
+  init() {
+    _ = NSApplication.shared
+  }
+
+  @Test func settingsWindowMaintainsProperContentSizeAndIdentifiers() throws {
+    let store = StatusStore(mockData: MockData.make())
+    let updateService = UpdateService(isMock: true, mockVersion: "9.9.9")
+    let controller = SettingsWindowController(
+      store: store,
+      updateService: updateService,
+      appDisplayName: "Dayline Mock",
+      onClose: {}
+    )
+    let window = try #require(controller.window)
+    #expect(window.identifier?.rawValue == "settings")
+    #expect(window.contentRect(forFrameRect: window.frame).height >= 560)
+    #expect(window.contentRect(forFrameRect: window.frame).width >= 720)
+
+    let root = try #require(window.contentView)
+    #expect(root.accessibilityIdentifier() == "settings.form")
+    #expect(findView(in: root, identifier: "settings.launchAtLogin") != nil)
+    #expect(findView(in: root, identifier: "settings.refreshCadence") != nil)
+    #expect(findView(in: root, identifier: "settings.automaticUpdates") != nil)
+    #expect(findView(in: root, identifier: "settings.checkForUpdates") != nil)
+    #expect(findView(in: root, identifier: "settings.exportDiagnostics") != nil)
+
+    // Sidebar tabs expose keyboard focus, VoiceOver button role, and staticText child.
+    let calendarTab = try #require(findView(in: root, identifier: "settings.tab.calendar"))
+    #expect(calendarTab.acceptsFirstResponder)
+    #expect(calendarTab.accessibilityRole() == .button)
+    #expect(calendarTab.accessibilityLabel() == "Calendar")
+    let tabChildren = (calendarTab.accessibilityChildren() as? [NSView]) ?? []
+    #expect(tabChildren.contains { ($0 as? NSTextField)?.stringValue == "Calendar" })
+    #expect(calendarTab.accessibilityPerformPress())
+    #expect(findView(in: root, identifier: "settings.showsAllDayEvents") != nil)
+  }
+
+  @Test func markdownTaskCheckboxesRenderAndToggleWithUndo() throws {
+    let style = DaylineMarkdownStyle.configuration(compact: false, disableSpellChecking: true)
+    let tv = MarkdownTextView(style: style, isEditable: true)
+    tv.frame = NSRect(x: 0, y: 0, width: 500, height: 320)
+    var latestText: String?
+    tv.onTextChange = { latestText = $0 }
+
+    tv.setMarkdown("- [ ] Ship AppKit rewrite\n- [x] Drop Sparkle")
+    tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+
+    // First task checkbox is unchecked, second is checked.
+    let storage = try #require(tv.textStorage)
+    #expect((storage.attribute(.taskListCheckbox, at: 2, effectiveRange: nil) as? Bool) == false)
+    let boxRect = try #require(tv.checkboxRect(forCharacterAt: 2))
+    let clickPoint = NSPoint(x: boxRect.midX, y: boxRect.midY)
+
+    #expect(tv.toggleTaskCheckbox(at: clickPoint))
+    #expect(tv.string == "- [x] Ship AppKit rewrite\n- [x] Drop Sparkle")
+    #expect(latestText == tv.string)
+    #expect((storage.attribute(.taskListCheckbox, at: 2, effectiveRange: nil) as? Bool) == true)
+
+    // Clicking again toggles back to unchecked.
+    #expect(tv.toggleTaskCheckbox(at: clickPoint))
+    #expect(tv.string == "- [ ] Ship AppKit rewrite\n- [x] Drop Sparkle")
+
+    // Pressing Return at the end of a task line continues with a new unchecked task.
+    tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+    tv.insertNewline(nil)
+    #expect(tv.string == "- [ ] Ship AppKit rewrite\n- [x] Drop Sparkle\n- [ ] ")
+  }
+
+  @Test func previewPopoversExposeAccessibilityGroupAndMarkdownDescription() throws {
+    let mock = MockData.make()
+    let linearIssue = try #require(mock.issues.first(where: { $0.id == "DAY-104" }))
+    let linearVC = PopoverFactory.makeLinearIssuePreview(issue: linearIssue)
+    let linearRoot = linearVC.view
+    #expect(linearRoot.accessibilityIdentifier() == "linear.preview.DAY-104")
+    #expect(linearRoot is NSAccessibilityGroup)
+    #expect(findStaticText(in: linearRoot, equalTo: "Description") != nil)
+
+    let ghIssue = try #require(mock.githubIssues.first(where: { $0.id == "mock-gh-1" }))
+    let ghVC = PopoverFactory.makeGitHubIssuePreview(issue: ghIssue)
+    #expect(ghVC.view.accessibilityIdentifier() == "github.preview.mock-gh-1")
+    #expect(ghVC.view is NSAccessibilityGroup)
+    #expect(findStaticText(in: ghVC.view, equalTo: "Description") != nil)
+
+    let rem = try #require(mock.appleReminders.first)
+    let remVC = PopoverFactory.makeAppleReminderPreview(reminder: rem, timeZone: .autoupdatingCurrent)
+    #expect(remVC.view.accessibilityIdentifier() == "reminders.preview.\(rem.id)")
+    #expect(remVC.view is NSAccessibilityGroup)
+  }
+
+  @Test func markdownEditorFormattingAndListContinuationMatchContract() throws {
+    let style = DaylineMarkdownStyle.configuration(compact: false, disableSpellChecking: true)
+    let tv = MarkdownTextView(style: style, isEditable: true)
+    tv.frame = NSRect(x: 0, y: 0, width: 500, height: 320)
+
+    // Square bracket must not auto-close.
+    tv.insertText("[", replacementRange: NSRange(location: 0, length: 0))
+    #expect(tv.string == "[")
+
+    // Bold, italic, unordered list, and link formatting.
+    tv.setMarkdown("bold italic")
+    tv.setSelectedRange(NSRange(location: 5, length: 6))
+    tv.performFormatting(.italic)
+    #expect(tv.string == "bold *italic*")
+
+    tv.setSelectedRange(NSRange(location: 0, length: 4))
+    tv.performFormatting(.bold)
+    #expect(tv.string == "**bold** *italic*")
+
+    tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+    tv.insertNewline(nil)
+    tv.insertText("list item", replacementRange: tv.selectedRange())
+    tv.performFormatting(.unorderedList)
+    #expect(tv.string == "**bold** *italic*\n- list item")
+
+    // Pressing Return on a bullet line auto-continues the marker.
+    tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+    tv.insertNewline(nil)
+    #expect(tv.string == "**bold** *italic*\n- list item\n- ")
+
+    // Link insertion wraps selection.
+    tv.insertText("link target", replacementRange: tv.selectedRange())
+    let ns = tv.string as NSString
+    let targetRange = ns.range(of: "target")
+    tv.setSelectedRange(targetRange)
+    tv.insertLink(url: "https://example.com")
+    #expect(tv.string == "**bold** *italic*\n- list item\n- link [target](https://example.com)")
+  }
+
+  @Test func editorWindowsExposeExpectedAccessibilityIdentifiers() throws {
+    let store = StatusStore(mockData: MockData.make())
+
+    let linearEditor = LinearIssueEditorWindowController(store: store, onClose: {})
+    let linearRoot = try #require(linearEditor.window?.contentView)
+    #expect(findView(in: linearRoot, identifier: "linearEditor.title") != nil)
+    #expect(findView(in: linearRoot, identifier: "linearEditor.team") != nil)
+    #expect(findView(in: linearRoot, identifier: "linearEditor.create") != nil)
+
+    let githubEditor = GitHubIssueEditorWindowController(store: store, onClose: {})
+    let githubRoot = try #require(githubEditor.window?.contentView)
+    #expect(findView(in: githubRoot, identifier: "githubEditor.title") != nil)
+    #expect(findView(in: githubRoot, identifier: "githubEditor.repository") != nil)
+    #expect(findView(in: githubRoot, identifier: "githubEditor.create") != nil)
+
+    let remEditor = AppleReminderEditorWindowController(store: store, onClose: {})
+    let remRoot = try #require(remEditor.window?.contentView)
+    #expect(findView(in: remRoot, identifier: "reminderEditor.title") != nil)
+    #expect(findView(in: remRoot, identifier: "reminderEditor.list") != nil)
+    #expect(findView(in: remRoot, identifier: "reminderEditor.priority") != nil)
+
+    let calEditor = AppleCalendarEventEditorWindowController(store: store, onClose: {})
+    #expect(calEditor.window?.identifier?.rawValue == "appleCalendarEventCreator")
+    let calRoot = try #require(calEditor.window?.contentView)
+    #expect(findView(in: calRoot, identifier: "calendarEventEditor.title") != nil)
+    #expect(findView(in: calRoot, identifier: "calendarEventEditor.start.date") != nil)
+    #expect(findView(in: calRoot, identifier: "calendarEventEditor.create") != nil)
+  }
+
+  @Test func statusMenuHeaderUsesMinimalIconOnlyControlsWithoutFooter() throws {
+    let store = StatusStore(mockData: MockData.make())
+    let updateService = UpdateService(isMock: true, mockVersion: "9.9.9")
+    let controller = StatusMenuController(
+      store: store,
+      updateService: updateService,
+      onOpenSettings: {},
+      onOpenNote: { _ in },
+      onOpenLinearCreator: {},
+      onOpenGitHubCreator: {},
+      onOpenReminderCreator: {}
+    )
+    let contentView = controller.makeMenuViewForTesting()
+    let settings = try #require(findView(in: contentView, identifier: "dayline.settings") as? NSButton)
+    #expect(settings.title.isEmpty)
+    #expect(settings.image != nil)
+    #expect(settings.imagePosition == .imageOnly)
+    #expect(settings.toolTip == "Settings")
+
+    let update = try #require(findView(in: contentView, identifier: "dayline.update") as? NSButton)
+    #expect(update.title.isEmpty)
+    #expect(update.image != nil)
+    #expect(update.imagePosition == .imageOnly)
+    #expect(update.toolTip == "Update to Dayline 9.9.9")
+    #expect(!update.isHidden)
+
+    #expect(findView(in: contentView, identifier: "dayline.refresh") == nil)
+    #expect(findView(in: contentView, identifier: "dayline.quit") == nil)
+  }
+
+  private func findView(in root: NSView, identifier: String) -> NSView? {
+    if root.accessibilityIdentifier() == identifier {
+      return root
+    }
+    for sub in root.subviews {
+      if let found = findView(in: sub, identifier: identifier) {
+        return found
+      }
+    }
+    return nil
+  }
+
+  private func findStaticText(in root: NSView, equalTo value: String) -> NSTextField? {
+    if let tf = root as? NSTextField, tf.stringValue == value {
+      return tf
+    }
+    for sub in root.subviews {
+      if let found = findStaticText(in: sub, equalTo: value) {
+        return found
+      }
+    }
+    return nil
+  }
+}

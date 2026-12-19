@@ -63,14 +63,12 @@ actor GitHubDeviceAuthService {
   static let shared = GitHubDeviceAuthService()
 
   private let store: any CredentialStore
-  private let session: URLSession
 
   /// Bumped to invalidate any in-flight device authorization poll.
   private var signInGeneration = 0
 
   init(store: any CredentialStore = KeychainStore(service: AppRuntimeConfig.oauthKeychainService)) {
     self.store = store
-    self.session = .shared
   }
 
   /// Whether a GitHub access token is stored.
@@ -194,7 +192,7 @@ actor GitHubDeviceAuthService {
       .joined(separator: "&")
       .data(using: .utf8)
 
-    let (data, response) = try await session.data(for: request)
+    let (data, response) = try await EphemeralHTTP.shared.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
 
     let decoder = JSONDecoder()

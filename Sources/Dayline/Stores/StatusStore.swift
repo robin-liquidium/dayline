@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import Observation
 
 /// Connection state that one asynchronous Reminders load was launched against.
 private struct AppleRemindersLoadContext {
@@ -10,72 +9,121 @@ private struct AppleRemindersLoadContext {
 
 /// Main actor store that owns refreshed calendar and Linear state for the UI.
 @MainActor
-@Observable
 final class StatusStore {
+  /// Lightweight observer registry replacing SwiftUI's `@Observable` tracking graph.
+  private var observers: [UUID: () -> Void] = [:]
+  private var notifyScheduled = false
+
+  /// App-level callbacks replacing SwiftUI scene `.onChange` hooks.
+  var onMenuBarTitleChanged: (() -> Void)?
+  var onMeetingAlertChanged: (() -> Void)?
+  var onOpenSettings: (() -> Void)?
+  var onOpenNoteCreator: (() -> Void)?
+  var onOpenLinearCreator: (() -> Void)?
+  var onOpenGitHubCreator: (() -> Void)?
+  var onOpenReminderCreator: (() -> Void)?
+  var onOpenCalendarEventCreator: (() -> Void)?
+
+  /// Whether the menu bar popover is currently visible.
+  private(set) var isMenuOpen = false
+
+  /// Whether the system displays are currently asleep.
+  private var screensAsleep = false
+
+  @discardableResult
+  func addObserver(_ handler: @escaping () -> Void) -> UUID {
+    let token = UUID()
+    observers[token] = handler
+    return token
+  }
+
+  func removeObserver(_ token: UUID) {
+    observers.removeValue(forKey: token)
+  }
+
+  /// Coalesces state notifications to a single pass on the next run-loop turn.
+  func notifyObservers() {
+    guard !observers.isEmpty, !notifyScheduled else { return }
+    notifyScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.notifyScheduled = false
+      for handler in self.observers.values {
+        handler()
+      }
+    }
+  }
+
   /// Upcoming timed calendar events for today.
   private(set) var events: [CalendarEventItem] = [] {
     // Re-evaluates the countdown, highlight, and meeting alert against fresh events.
-    didSet { advanceClock(checkTimeZone: false) }
+    didSet {
+      advanceClock(checkTimeZone: false)
+      scheduleMenuBarClockTimer()
+      onMenuBarTitleChanged?()
+      notifyObservers()
+    }
   }
 
   /// Timed calendar events for tomorrow.
-  private(set) var tomorrowEvents: [CalendarEventItem] = []
+  private(set) var tomorrowEvents: [CalendarEventItem] = [] { didSet { notifyObservers() } }
 
   /// All-day calendar events overlapping today.
-  private(set) var allDayEvents: [CalendarEventItem] = []
+  private(set) var allDayEvents: [CalendarEventItem] = [] { didSet { notifyObservers() } }
 
   /// All-day calendar events overlapping tomorrow.
-  private(set) var tomorrowAllDayEvents: [CalendarEventItem] = []
+  private(set) var tomorrowAllDayEvents: [CalendarEventItem] = [] { didSet { notifyObservers() } }
 
   /// Highest priority active Linear issues assigned to the user.
-  private(set) var issues: [LinearIssueItem] = []
+  private(set) var issues: [LinearIssueItem] = [] { didSet { notifyObservers() } }
 
   /// Local notes persisted on this Mac.
-  private(set) var notes: [LocalNoteItem] = []
+  private(set) var notes: [LocalNoteItem] = [] { didSet { notifyObservers() } }
 
   /// Account- or calendar-scoped warnings that do not hide successful events.
-  private(set) var calendarWarnings: [String] = []
+  private(set) var calendarWarnings: [String] = [] { didSet { notifyObservers() } }
 
   /// Last successful raw per-calendar events used for immediate local recomputation.
-  private var googleSourceEvents: [CalendarEventItem] = []
+  private var googleSourceEvents: [CalendarEventItem] = [] { didSet { scheduleMenuBarClockTimer() } }
 
   /// Last successful device-calendar events used for immediate local recomputation.
-  private var appleSourceEvents: [CalendarEventItem] = []
+  private var appleSourceEvents: [CalendarEventItem] = [] { didSet { scheduleMenuBarClockTimer() } }
 
   /// Linear loading error shown as a compact status row.
-  private(set) var linearError: String?
+  private(set) var linearError: String? { didSet { notifyObservers() } }
 
   /// Linear workspace identity and locally selected teams.
-  private(set) var linearAccount = LinearAccount(workspaceName: "", userLabel: "", teams: [])
+  private(set) var linearAccount = LinearAccount(workspaceName: "", userLabel: "", teams: []) { didSet { notifyObservers() } }
 
   /// Team discovery error shown in the expandable Linear account row.
-  private(set) var linearTeamError: String?
+  private(set) var linearTeamError: String? { didSet { notifyObservers() } }
 
   /// Local notes persistence error shown as a compact status row.
-  private(set) var notesError: String?
+  private(set) var notesError: String? { didSet { notifyObservers() } }
 
   /// Open GitHub issues assigned to the user when GitHub is the issue source.
-  private(set) var githubIssues: [GitHubIssueItem] = []
+  private(set) var githubIssues: [GitHubIssueItem] = [] { didSet { notifyObservers() } }
 
   /// GitHub loading error shown as a compact status row.
-  private(set) var githubError: String?
+  private(set) var githubError: String? { didSet { notifyObservers() } }
 
   /// Incomplete reminders from the selected Apple Reminders lists.
-  private(set) var appleReminders: [AppleReminderItem] = []
+  private(set) var appleReminders: [AppleReminderItem] = [] { didSet { notifyObservers() } }
 
   /// Apple Reminders loading or mutation error.
-  private(set) var appleRemindersError: String?
+  private(set) var appleRemindersError: String? { didSet { notifyObservers() } }
 
   /// Repository discovery error shown in the expandable GitHub account row.
-  private(set) var githubRepositoryError: String?
+  private(set) var githubRepositoryError: String? { didSet { notifyObservers() } }
 
   /// Accessible GitHub repositories and their local issue-list selections.
-  private(set) var githubAccount = GitHubAccount(repositories: [])
+  private(set) var githubAccount = GitHubAccount(repositories: []) { didSet { notifyObservers() } }
 
   /// Issues tab currently selected in the menu.
   var issueSource: IssueSource {
     didSet {
       UserDefaults.standard.set(issueSource.rawValue, forKey: Self.issueSourceKey)
+      notifyObservers()
     }
   }
 
@@ -83,97 +131,124 @@ final class StatusStore {
   private(set) var dismissedProviders: Set<AuthProvider> {
     didSet {
       UserDefaults.standard.set(dismissedProviders.map(\.rawValue).sorted(), forKey: Self.dismissedProvidersKey)
+      notifyObservers()
     }
   }
 
   /// Connection state for Google and Linear accounts.
-  private(set) var connectionStatuses = ConnectionStatus.checkingAll
+  private(set) var connectionStatuses = ConnectionStatus.checkingAll {
+    didSet {
+      scheduleRefreshTimer()
+      notifyObservers()
+    }
+  }
 
   /// Confirmation code shown while GitHub device authorization is pending.
-  private(set) var githubDeviceUserCode: String?
+  private(set) var githubDeviceUserCode: String? { didSet { notifyObservers() } }
 
   /// Persisted Google accounts with their current runtime connection state.
-  private(set) var googleAccounts: [GoogleAccountStatus] = []
+  private(set) var googleAccounts: [GoogleAccountStatus] = [] {
+    didSet {
+      scheduleRefreshTimer()
+      scheduleCalendarRefreshTimer()
+      notifyObservers()
+    }
+  }
 
   /// Whether a Google browser authorization is currently in progress.
-  private(set) var isGoogleAuthorizationInProgress = false
+  private(set) var isGoogleAuthorizationInProgress = false { didSet { notifyObservers() } }
 
   /// Compact error from the most recent add/reconnect attempt.
-  private(set) var googleAuthorizationError: String?
+  private(set) var googleAuthorizationError: String? { didSet { notifyObservers() } }
 
   /// Whether a refresh is currently running.
-  private(set) var isRefreshing = false
+  private(set) var isRefreshing = false { didSet { notifyObservers() } }
 
   /// Changes whenever a provider disconnects so in-flight results can be discarded.
-  @ObservationIgnored private var connectionRevisions: [AuthProvider: Int] = [:]
+  private var connectionRevisions: [AuthProvider: Int] = [:]
 
   /// Time when the last refresh completed successfully or partially.
-  private(set) var lastUpdatedAt: Date?
+  private(set) var lastUpdatedAt: Date? { didSet { notifyObservers() } }
 
   /// Clock tick published to views. It only advances when clock-derived UI
-  /// (menu bar countdown or the "happening now" highlight) would change, so the
-  /// 15-second timer does not re-render the menu or label on every tick.
-  private var menuBarClockDate = Date()
+  /// (menu bar countdown or the "happening now" highlight) would change.
+  private var menuBarClockDate = Date() {
+    didSet {
+      onMenuBarTitleChanged?()
+      notifyObservers()
+    }
+  }
 
   /// Snapshot of the active system time zone used for formatting and day boundaries.
-  private(set) var timeZoneSnapshot = SystemTimeZoneSnapshot.current()
+  private(set) var timeZoneSnapshot = SystemTimeZoneSnapshot.current() {
+    didSet {
+      onMenuBarTitleChanged?()
+      if meetingAlertEvent != nil {
+        onMeetingAlertChanged?()
+      }
+      notifyObservers()
+    }
+  }
 
   /// Latest clock tick, used for non-visual decisions such as the meeting alert.
-  @ObservationIgnored private var currentClockDate = Date() {
+  private var currentClockDate = Date() {
     didSet { updateMeetingAlert() }
   }
 
   /// Identifier for the Linear issue currently under the pointer.
-  private(set) var hoveredIssueTarget: IssueActionTarget?
+  private(set) var hoveredIssueTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Identifier for the local note currently under the pointer.
-  private(set) var hoveredNoteID: LocalNoteItem.ID?
+  private(set) var hoveredNoteID: LocalNoteItem.ID? { didSet { notifyObservers() } }
 
   /// Identifier for the calendar event currently under the pointer.
-  private(set) var hoveredEventID: CalendarEventItem.ID?
+  private(set) var hoveredEventID: CalendarEventItem.ID? { didSet { notifyObservers() } }
 
   /// Identifier for the menu chrome control currently under the pointer.
-  private(set) var hoveredControlID: MenuControlID?
+  private(set) var hoveredControlID: MenuControlID? { didSet { notifyObservers() } }
 
   /// Whether tomorrow's calendar events are visible.
-  private(set) var calendarDay: CalendarDay = .today
+  private(set) var calendarDay: CalendarDay = .today { didSet { notifyObservers() } }
 
   /// Identifier for the Linear issue whose URL was most recently copied.
-  private(set) var copiedIssueTarget: IssueActionTarget?
+  private(set) var copiedIssueTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Identifier for the calendar event whose link was most recently copied.
-  private(set) var copiedEventID: CalendarEventItem.ID?
+  private(set) var copiedEventID: CalendarEventItem.ID? { didSet { notifyObservers() } }
 
   /// Identifier for the Linear issue whose status picker is open.
-  private(set) var statusPickerTarget: IssueActionTarget?
+  private(set) var statusPickerTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Issue whose label picker is open.
-  private(set) var labelPickerTarget: IssueActionTarget?
+  private(set) var labelPickerTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Issue whose assignee picker is open.
-  private(set) var assigneePickerTarget: IssueActionTarget?
+  private(set) var assigneePickerTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Provider-qualified item whose priority picker is open.
-  private(set) var priorityPickerTarget: IssueActionTarget?
+  private(set) var priorityPickerTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Provider-qualified item whose due date picker is open.
-  private(set) var dueDatePickerTarget: IssueActionTarget?
+  private(set) var dueDatePickerTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Event or issue currently shown in a detail preview, if any.
-  private(set) var previewTarget: PreviewTarget?
+  private(set) var previewTarget: PreviewTarget? { didSet { notifyObservers() } }
 
   /// Identifier for the Linear issue currently being updated.
-  private(set) var updatingIssueTarget: IssueActionTarget?
+  private(set) var updatingIssueTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Provider-qualified item whose priority is currently being updated.
-  private(set) var updatingPriorityTarget: IssueActionTarget?
+  private(set) var updatingPriorityTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Provider-qualified item whose due date is currently being updated.
-  private(set) var updatingDueDateTarget: IssueActionTarget?
+  private(set) var updatingDueDateTarget: IssueActionTarget? { didSet { notifyObservers() } }
 
   /// Whether the Notes tab is selected instead of an issue source.
   private(set) var isNotesTabSelected: Bool {
-    didSet { UserDefaults.standard.set(isNotesTabSelected, forKey: Self.notesTabSelectedKey) }
+    didSet {
+      UserDefaults.standard.set(isNotesTabSelected, forKey: Self.notesTabSelectedKey)
+      notifyObservers()
+    }
   }
 
   /// Keyboard character used to copy the hovered Linear issue link.
@@ -185,6 +260,7 @@ final class StatusStore {
         return
       }
       UserDefaults.standard.set(copyIssueHotkey, forKey: Self.copyIssueHotkeyKey)
+      notifyObservers()
     }
   }
 
@@ -197,6 +273,7 @@ final class StatusStore {
         return
       }
       UserDefaults.standard.set(statusPickerHotkey, forKey: Self.statusPickerHotkeyKey)
+      notifyObservers()
     }
   }
 
@@ -209,6 +286,7 @@ final class StatusStore {
         return
       }
       UserDefaults.standard.set(priorityPickerHotkey, forKey: Self.priorityPickerHotkeyKey)
+      notifyObservers()
     }
   }
 
@@ -221,6 +299,7 @@ final class StatusStore {
         return
       }
       UserDefaults.standard.set(dueDatePickerHotkey, forKey: Self.dueDatePickerHotkeyKey)
+      notifyObservers()
     }
   }
 
@@ -230,6 +309,7 @@ final class StatusStore {
       let normalized = Self.normalizedHotkey(labelPickerHotkey, defaultValue: "l")
       guard labelPickerHotkey == normalized else { labelPickerHotkey = normalized; return }
       UserDefaults.standard.set(labelPickerHotkey, forKey: Self.labelPickerHotkeyKey)
+      notifyObservers()
     }
   }
 
@@ -239,6 +319,7 @@ final class StatusStore {
       let normalized = Self.normalizedHotkey(assigneePickerHotkey, defaultValue: "a")
       guard assigneePickerHotkey == normalized else { assigneePickerHotkey = normalized; return }
       UserDefaults.standard.set(assigneePickerHotkey, forKey: Self.assigneePickerHotkeyKey)
+      notifyObservers()
     }
   }
 
@@ -246,6 +327,7 @@ final class StatusStore {
   var showsCalendarSourceNames: Bool {
     didSet {
       UserDefaults.standard.set(showsCalendarSourceNames, forKey: Self.showsCalendarSourceNamesKey)
+      notifyObservers()
     }
   }
 
@@ -254,6 +336,9 @@ final class StatusStore {
     didSet {
       UserDefaults.standard.set(showsCalendarSection, forKey: Self.showsCalendarSectionKey)
       updateMeetingAlert()
+      scheduleMenuBarClockTimer()
+      onMenuBarTitleChanged?()
+      notifyObservers()
     }
   }
 
@@ -261,6 +346,7 @@ final class StatusStore {
   var showsAllDayEvents: Bool {
     didSet {
       UserDefaults.standard.set(showsAllDayEvents, forKey: Self.showsAllDayEventsKey)
+      notifyObservers()
     }
   }
 
@@ -268,6 +354,7 @@ final class StatusStore {
   var showsLinearSection: Bool {
     didSet {
       UserDefaults.standard.set(showsLinearSection, forKey: Self.showsLinearSectionKey)
+      notifyObservers()
     }
   }
 
@@ -275,6 +362,7 @@ final class StatusStore {
   var showsNotesSection: Bool {
     didSet {
       UserDefaults.standard.set(showsNotesSection, forKey: Self.showsNotesSectionKey)
+      notifyObservers()
     }
   }
 
@@ -282,6 +370,7 @@ final class StatusStore {
   var notesKeepOnTop: Bool {
     didSet {
       UserDefaults.standard.set(notesKeepOnTop, forKey: Self.notesKeepOnTopKey)
+      notifyObservers()
     }
   }
 
@@ -289,39 +378,47 @@ final class StatusStore {
   var issueCreateMoreEnabled: Bool {
     didSet {
       UserDefaults.standard.set(issueCreateMoreEnabled, forKey: Self.issueCreateMoreEnabledKey)
+      notifyObservers()
     }
   }
 
   /// Device calendars discovered through EventKit with their selections.
-  private(set) var appleCalendars: [AppleCalendarSource] = []
+  private(set) var appleCalendars: [AppleCalendarSource] = [] { didSet { notifyObservers() } }
 
   /// Whether Dayline holds calendar access and includes device calendars.
-  private(set) var appleCalendarConnected = false
+  private(set) var appleCalendarConnected = false { didSet { notifyObservers() } }
 
   /// Device calendar error shown in Settings, if any.
-  private(set) var appleCalendarError: String?
+  private(set) var appleCalendarError: String? { didSet { notifyObservers() } }
 
   /// Apple Reminders lists discovered through EventKit with their menu selections.
-  private(set) var appleReminderLists: [AppleReminderList] = []
+  private(set) var appleReminderLists: [AppleReminderList] = [] { didSet { notifyObservers() } }
 
   /// Whether Dayline is opted in and currently authorized to access Reminders.
-  private(set) var appleRemindersConnected = false
+  private(set) var appleRemindersConnected = false { didSet { notifyObservers() } }
 
   /// Whether a Reminders authorization request is currently awaiting the system response.
-  private(set) var isAppleRemindersAuthorizationInProgress = false
+  private(set) var isAppleRemindersAuthorizationInProgress = false { didSet { notifyObservers() } }
 
   var issueClickAction: IssueClickAction {
-    didSet { UserDefaults.standard.set(issueClickAction.rawValue, forKey: Self.issueClickActionKey) }
+    didSet {
+      UserDefaults.standard.set(issueClickAction.rawValue, forKey: Self.issueClickActionKey)
+      notifyObservers()
+    }
   }
 
   var issueClickModifier: IssueClickModifier {
-    didSet { UserDefaults.standard.set(issueClickModifier.rawValue, forKey: Self.issueClickModifierKey) }
+    didSet {
+      UserDefaults.standard.set(issueClickModifier.rawValue, forKey: Self.issueClickModifierKey)
+      notifyObservers()
+    }
   }
 
   /// Optional metadata fields shown on issue rows in the menu.
   var issueRowFields: IssueRowFields {
     didSet {
       UserDefaults.standard.set(issueRowFields.rawValue, forKey: Self.issueRowFieldsKey)
+      notifyObservers()
     }
   }
 
@@ -330,6 +427,8 @@ final class StatusStore {
     didSet {
       UserDefaults.standard.set(meetingAlertEnabled, forKey: Self.meetingAlertEnabledKey)
       updateMeetingAlert()
+      scheduleMenuBarClockTimer()
+      notifyObservers()
     }
   }
 
@@ -341,6 +440,8 @@ final class StatusStore {
         forKey: Self.meetingAlertRequiresMeetingLinkKey
       )
       updateMeetingAlert()
+      scheduleMenuBarClockTimer()
+      notifyObservers()
     }
   }
 
@@ -349,6 +450,8 @@ final class StatusStore {
     didSet {
       UserDefaults.standard.set(meetingAlertLeadMinutes, forKey: Self.meetingAlertLeadMinutesKey)
       updateMeetingAlert()
+      scheduleMenuBarClockTimer()
+      notifyObservers()
     }
   }
 
@@ -361,22 +464,35 @@ final class StatusStore {
         return
       }
       UserDefaults.standard.set(meetingAlertSnoozeMinutes, forKey: Self.meetingAlertSnoozeMinutesKey)
+      notifyObservers()
     }
   }
 
   /// Event currently presented by the full-screen meeting alert, if any.
-  private(set) var meetingAlertEvent: CalendarEventItem?
+  private(set) var meetingAlertEvent: CalendarEventItem? {
+    didSet {
+      if oldValue != meetingAlertEvent {
+        onMeetingAlertChanged?()
+        notifyObservers()
+      }
+    }
+  }
 
   /// Session-only set of events whose full-screen alert was dismissed.
-  @ObservationIgnored private var dismissedMeetingAlertEventIDs = Set<String>()
+  private var dismissedMeetingAlertEventIDs = Set<String>() {
+    didSet { scheduleMenuBarClockTimer() }
+  }
 
   /// Session-only snooze deadline for each alerted meeting occurrence.
-  @ObservationIgnored private var snoozedMeetingAlertUntilByEventID: [String: Date] = [:]
+  private var snoozedMeetingAlertUntilByEventID: [String: Date] = [:] {
+    didSet { scheduleMenuBarClockTimer() }
+  }
 
   /// What the copy shortcut places on the clipboard.
   var linearCopyStyle: LinearCopyStyle {
     didSet {
       UserDefaults.standard.set(linearCopyStyle.rawValue, forKey: Self.linearCopyStyleKey)
+      notifyObservers()
     }
   }
 
@@ -385,19 +501,21 @@ final class StatusStore {
     didSet {
       UserDefaults.standard.set(linearIssueOrder.rawValue, forKey: Self.linearIssueOrderKey)
       applyLinearIssueOrder()
+      notifyObservers()
     }
   }
 
   /// Which Linear issues appear in the menu.
-  private(set) var linearIssueFilter: IssueAssigneeFilter
+  private(set) var linearIssueFilter: IssueAssigneeFilter { didSet { notifyObservers() } }
 
   /// Which GitHub issues appear in the menu.
-  private(set) var githubIssueFilter: IssueAssigneeFilter
+  private(set) var githubIssueFilter: IssueAssigneeFilter { didSet { notifyObservers() } }
 
   /// Repository preselected when opening the GitHub issue creator.
   var githubIssueCreateDefaultRepo: String {
     didSet {
       UserDefaults.standard.set(githubIssueCreateDefaultRepo, forKey: Self.githubIssueCreateDefaultRepoKey)
+      notifyObservers()
     }
   }
 
@@ -408,6 +526,7 @@ final class StatusStore {
         appleReminderCreateDefaultListID,
         forKey: Self.appleReminderCreateDefaultListIDKey
       )
+      notifyObservers()
     }
   }
 
@@ -418,6 +537,7 @@ final class StatusStore {
         appleReminderCreateDefaultPriority.rawValue,
         forKey: Self.appleReminderCreateDefaultPriorityKey
       )
+      notifyObservers()
     }
   }
 
@@ -425,6 +545,7 @@ final class StatusStore {
   var linearIssueCreateDefaultTeamID: String {
     didSet {
       UserDefaults.standard.set(linearIssueCreateDefaultTeamID, forKey: Self.linearIssueCreateDefaultTeamIDKey)
+      notifyObservers()
     }
   }
 
@@ -432,6 +553,7 @@ final class StatusStore {
   var linearIssueCreateDefaultStateID: String {
     didSet {
       UserDefaults.standard.set(linearIssueCreateDefaultStateID, forKey: Self.linearIssueCreateDefaultStateIDKey)
+      notifyObservers()
     }
   }
 
@@ -439,6 +561,7 @@ final class StatusStore {
   var linearIssueCreateDefaultPriority: Int {
     didSet {
       UserDefaults.standard.set(linearIssueCreateDefaultPriority, forKey: Self.linearIssueCreateDefaultPriorityKey)
+      notifyObservers()
     }
   }
 
@@ -446,6 +569,7 @@ final class StatusStore {
   var linearIssueCreateDefaultProjectID: String {
     didSet {
       UserDefaults.standard.set(linearIssueCreateDefaultProjectID, forKey: Self.linearIssueCreateDefaultProjectIDKey)
+      notifyObservers()
     }
   }
 
@@ -453,6 +577,7 @@ final class StatusStore {
   var linearIssueCreateDefaultLabelID: String {
     didSet {
       UserDefaults.standard.set(linearIssueCreateDefaultLabelID, forKey: Self.linearIssueCreateDefaultLabelIDKey)
+      notifyObservers()
     }
   }
 
@@ -461,6 +586,7 @@ final class StatusStore {
     didSet {
       UserDefaults.standard.set(localNoteSortOrder.rawValue, forKey: Self.localNoteSortOrderKey)
       applyLocalNoteSortOrder()
+      notifyObservers()
     }
   }
 
@@ -473,6 +599,7 @@ final class StatusStore {
       }
       UserDefaults.standard.set(refreshIntervalMinutes, forKey: Self.refreshIntervalKey)
       scheduleRefreshTimer()
+      notifyObservers()
     }
   }
 
@@ -485,50 +612,65 @@ final class StatusStore {
         return
       }
       UserDefaults.standard.set(menuBarEventLeadTimeMinutes, forKey: Self.menuBarEventLeadTimeKey)
+      scheduleMenuBarClockTimer()
+      onMenuBarTitleChanged?()
+      notifyObservers()
     }
   }
 
   /// Whether macOS launches Dayline when the user logs in.
-  private(set) var launchAtLoginEnabled: Bool
+  private(set) var launchAtLoginEnabled: Bool { didSet { notifyObservers() } }
 
   /// Compact error text from the last launch-at-login update attempt.
-  private(set) var launchAtLoginError: String?
+  private(set) var launchAtLoginError: String? { didSet { notifyObservers() } }
 
   /// Registration error for the most recently rejected global shortcut.
-  private(set) var globalShortcutError: String?
+  private(set) var globalShortcutError: String? { didSet { notifyObservers() } }
 
   /// Changes when an app-level flow needs to present the Settings window.
-  private(set) var settingsPresentationRequestID = UUID()
+  private(set) var settingsPresentationRequestID = UUID() {
+    didSet { onOpenSettings?() }
+  }
 
   /// Global shortcut that creates a new note from anywhere.
-  private(set) var newNoteShortcut: GlobalShortcut
+  private(set) var newNoteShortcut: GlobalShortcut { didSet { notifyObservers() } }
 
   /// Global shortcut that opens the Linear issue creator from anywhere.
-  private(set) var newLinearIssueShortcut: GlobalShortcut
+  private(set) var newLinearIssueShortcut: GlobalShortcut { didSet { notifyObservers() } }
 
   /// Global shortcut that opens Google Calendar from anywhere.
-  private(set) var openGoogleCalendarShortcut: GlobalShortcut
+  private(set) var openGoogleCalendarShortcut: GlobalShortcut { didSet { notifyObservers() } }
 
   /// Global shortcut that opens the GitHub issue creator from anywhere.
-  private(set) var newGitHubIssueShortcut: GlobalShortcut
+  private(set) var newGitHubIssueShortcut: GlobalShortcut { didSet { notifyObservers() } }
 
   /// Global shortcut that opens the Apple Reminder creator from anywhere.
-  private(set) var newAppleReminderShortcut: GlobalShortcut
+  private(set) var newAppleReminderShortcut: GlobalShortcut { didSet { notifyObservers() } }
 
   /// Changes when a global hotkey needs to present a new note editor.
-  private(set) var noteCreationRequestID = UUID()
+  private(set) var noteCreationRequestID = UUID() {
+    didSet { onOpenNoteCreator?() }
+  }
 
   /// Changes when a global hotkey needs to present the Linear issue creator.
-  private(set) var linearIssueCreationRequestID = UUID()
+  private(set) var linearIssueCreationRequestID = UUID() {
+    didSet { onOpenLinearCreator?() }
+  }
 
   /// Changes when a global hotkey needs to present the GitHub issue creator.
-  private(set) var githubIssueCreationRequestID = UUID()
+  private(set) var githubIssueCreationRequestID = UUID() {
+    didSet { onOpenGitHubCreator?() }
+  }
 
   /// Changes when the Apple Calendar event creator should be presented.
-  private(set) var appleCalendarEventCreationRequestID = UUID()
+  private(set) var appleCalendarEventCreationRequestID = UUID() {
+    didSet { onOpenCalendarEventCreator?() }
+  }
 
   /// Changes when a global hotkey needs to present the Apple Reminder creator.
-  private(set) var appleReminderCreationRequestID = UUID()
+  private(set) var appleReminderCreationRequestID = UUID() {
+    didSet { onOpenReminderCreator?() }
+  }
 
   /// Stable system image for the menu bar item.
   var menuBarSystemImage: String {
@@ -724,50 +866,52 @@ final class StatusStore {
   private let launchAtLoginService: LaunchAtLoginService
   private let globalHotkeyService = GlobalHotkeyService()
   private let mockData: MockData?
-  @ObservationIgnored private var googleSessions: [UUID: OAuthSession] = [:]
+  private var googleSessions: [UUID: OAuthSession] = [:]
   private var allIssues: [LinearIssueItem] = []
   private var allAppleReminders: [AppleReminderItem] = []
   private var allNotes: [LocalNoteItem] = []
   private var optimisticGitHubIssues: [(issue: GitHubIssueItem, insertedAt: Date)] = []
-  @ObservationIgnored private var refreshTimer: Timer?
-  @ObservationIgnored private var menuBarClockTimer: Timer?
-  @ObservationIgnored private var calendarRefreshTimer: Timer?
-  @ObservationIgnored private var wakeObserver: NSObjectProtocol?
-  @ObservationIgnored private var timeZoneObserver: NSObjectProtocol?
-  @ObservationIgnored private var calendarDayObserver: NSObjectProtocol?
-  @ObservationIgnored private var isRefreshingCalendar = false
-  @ObservationIgnored private var appleCalendarChangeTask: Task<Void, Never>?
+  private var refreshTimer: Timer?
+  private var menuBarClockTimer: Timer?
+  private var calendarRefreshTimer: Timer?
+  private var wakeObserver: NSObjectProtocol?
+  private var screenSleepObserver: NSObjectProtocol?
+  private var screenWakeObserver: NSObjectProtocol?
+  private var timeZoneObserver: NSObjectProtocol?
+  private var calendarDayObserver: NSObjectProtocol?
+  private var isRefreshingCalendar = false
+  private var appleCalendarChangeTask: Task<Void, Never>?
   /// Start order of calendar loads; a load that started earlier never overwrites a newer one.
-  @ObservationIgnored private var calendarLoadSequence = 0
-  @ObservationIgnored private var appliedGoogleLoadSequence = 0
-  @ObservationIgnored private var appliedAppleLoadSequence = 0
+  private var calendarLoadSequence = 0
+  private var appliedGoogleLoadSequence = 0
+  private var appliedAppleLoadSequence = 0
   /// Newest confirmed declines per Google account, with the load that confirmed them, so
   /// an older load finishing later or a failed primary lookup cannot bring a declined
   /// meeting back.
-  @ObservationIgnored private var latestGoogleDeclines: [UUID: (loadID: Int, keys: Set<String>)] = [:]
+  private var latestGoogleDeclines: [UUID: (loadID: Int, keys: Set<String>)] = [:]
   /// A calendar change arrived while a load was running; reload once it finishes.
-  @ObservationIgnored private var calendarRefreshPending = false
+  private var calendarRefreshPending = false
   /// Order of local Linear edits, so a refresh that started earlier cannot undo them.
-  @ObservationIgnored private var linearEditSequence = 0
-  @ObservationIgnored private var linearEditSequenceByIssue: [LinearIssueItem.ID: Int] = [:]
+  private var linearEditSequence = 0
+  private var linearEditSequenceByIssue: [LinearIssueItem.ID: Int] = [:]
   /// Per-issue queue of status, priority, and due-date requests, sent one at a time.
   /// Keyed by connection revision too, so a reconnected workspace never shares
   /// a queue or snapshot with requests from the previous connection.
-  @ObservationIgnored private var linearRequestTails: [LinearEditQueueKey: Task<Void, Never>] = [:]
-  @ObservationIgnored private var pendingLinearRequestCounts: [LinearEditQueueKey: Int] = [:]
+  private var linearRequestTails: [LinearEditQueueKey: Task<Void, Never>] = [:]
+  private var pendingLinearRequestCounts: [LinearEditQueueKey: Int] = [:]
   /// Last issue state Linear confirmed while requests for it are queued; shown
   /// again if the final queued request fails.
-  @ObservationIgnored private var confirmedLinearIssues: [LinearEditQueueKey: LinearIssueItem] = [:]
+  private var confirmedLinearIssues: [LinearEditQueueKey: LinearIssueItem] = [:]
   /// Issues an optimistic edit removed from the list (completed or canceled), which a
   /// failure may bring back; issues that left the list for other reasons stay gone.
-  @ObservationIgnored private var linearIssuesHiddenByEdit = Set<LinearEditQueueKey>()
-  @ObservationIgnored private var lastCalendarRefreshAt: Date?
-  @ObservationIgnored private var refreshRequested = false
-  @ObservationIgnored private var isRefreshingAppleReminders = false
-  @ObservationIgnored private var appleRemindersRefreshRequested = false
-  @ObservationIgnored private var appleCalendarRevision = 0
-  @ObservationIgnored private var appleRemindersRevision = 0
-  @ObservationIgnored private var appleRemindersAuthorizationRevision = 0
+  private var linearIssuesHiddenByEdit = Set<LinearEditQueueKey>()
+  private var lastCalendarRefreshAt: Date?
+  private var refreshRequested = false
+  private var isRefreshingAppleReminders = false
+  private var appleRemindersRefreshRequested = false
+  private var appleCalendarRevision = 0
+  private var appleRemindersRevision = 0
+  private var appleRemindersAuthorizationRevision = 0
 
   /// Creates a live store and immediately starts the background refresh loop.
   init(
@@ -1025,6 +1169,12 @@ final class StatusStore {
     if let wakeObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
     }
+    if let screenSleepObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(screenSleepObserver)
+    }
+    if let screenWakeObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(screenWakeObserver)
+    }
     if let timeZoneObserver {
       NotificationCenter.default.removeObserver(timeZoneObserver)
     }
@@ -1251,6 +1401,9 @@ final class StatusStore {
 
   /// Refreshes calendar events when the menu opens and they are more than a minute old.
   func menuDidOpen() {
+    isMenuOpen = true
+    advanceClock()
+    scheduleMenuBarClockTimer()
     if syncSystemTimeZoneIfNeeded() {
       return
     }
@@ -1258,6 +1411,22 @@ final class StatusStore {
       return
     }
     Task { await refreshCalendarOnly() }
+  }
+
+  /// Clears transient menu hover/picker state and relaxes clock scheduling while hidden.
+  func menuDidClose() {
+    isMenuOpen = false
+    hoveredIssueTarget = nil
+    hoveredNoteID = nil
+    hoveredEventID = nil
+    hoveredControlID = nil
+    dismissStatusPicker()
+    dismissPriorityPicker()
+    dismissDueDatePicker()
+    dismissLabelPicker()
+    dismissAssigneePicker()
+    dismissPreview()
+    scheduleMenuBarClockTimer()
   }
 
   /// Rechecks stored credentials and refreshes each Google account's calendar catalog.
@@ -3450,29 +3619,44 @@ final class StatusStore {
     }
   }
 
-  /// Schedules the repeating refresh timer using the current cadence.
+  /// Whether any remote network provider needs periodic polling.
+  private var hasAnyRemoteProviderConnected: Bool {
+    hasConnectedGoogleAccount || isConnected(.linear) || isConnected(.github)
+  }
+
+  /// Schedules the repeating refresh timer only when remote providers are connected and displays are awake.
   private func scheduleRefreshTimer() {
     refreshTimer?.invalidate()
-    refreshTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(refreshIntervalMinutes * 60), repeats: true) { [weak self] _ in
+    refreshTimer = nil
+    guard mockData == nil, !screensAsleep, hasAnyRemoteProviderConnected else { return }
+    let interval = TimeInterval(refreshIntervalMinutes * 60)
+    let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
       Task { @MainActor in
         await self?.refresh()
       }
     }
-    refreshTimer?.tolerance = min(TimeInterval(refreshIntervalMinutes * 6), 60)
+    timer.tolerance = min(interval * 0.15, 90)
+    RunLoop.main.add(timer, forMode: .common)
+    refreshTimer = timer
   }
 
-  /// Schedules the short calendar-only reload loop.
+  /// Schedules the short calendar-only reload loop only when Google Calendar is connected
+  /// (Apple Calendar pushes live EventKit change notifications and needs no polling).
   private func scheduleCalendarRefreshTimer() {
     calendarRefreshTimer?.invalidate()
-    calendarRefreshTimer = Timer.scheduledTimer(withTimeInterval: Self.calendarRefreshSeconds, repeats: true) { [weak self] _ in
+    calendarRefreshTimer = nil
+    guard mockData == nil, !screensAsleep, hasConnectedGoogleAccount else { return }
+    let timer = Timer(timeInterval: Self.calendarRefreshSeconds, repeats: true) { [weak self] _ in
       Task { @MainActor in
         await self?.refreshCalendarOnly()
       }
     }
-    calendarRefreshTimer?.tolerance = 15
+    timer.tolerance = 20
+    RunLoop.main.add(timer, forMode: .common)
+    calendarRefreshTimer = timer
   }
 
-  /// Refreshes everything after the Mac wakes, since timers did not run while asleep.
+  /// Refreshes everything after the Mac wakes and pauses network polling while screens sleep.
   private func observeSystemWake() {
     wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didWakeNotification,
@@ -3480,9 +3664,49 @@ final class StatusStore {
       queue: .main
     ) { [weak self] _ in
       Task { @MainActor in
-        self?.syncSystemTimeZoneIfNeeded(shouldRefreshCalendar: false)
-        self?.advanceClock(checkTimeZone: false)
-        await self?.refresh()
+        guard let self else { return }
+        self.screensAsleep = false
+        self.syncSystemTimeZoneIfNeeded(shouldRefreshCalendar: false)
+        self.advanceClock(checkTimeZone: false)
+        self.scheduleMenuBarClockTimer()
+        self.scheduleRefreshTimer()
+        self.scheduleCalendarRefreshTimer()
+        await self.refresh()
+      }
+    }
+    screenSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.screensDidSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        self.screensAsleep = true
+        self.scheduleRefreshTimer()
+        self.scheduleCalendarRefreshTimer()
+      }
+    }
+    screenWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.screensDidWakeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        self.screensAsleep = false
+        self.syncSystemTimeZoneIfNeeded(shouldRefreshCalendar: false)
+        self.advanceClock(checkTimeZone: false)
+        self.scheduleMenuBarClockTimer()
+        self.scheduleRefreshTimer()
+        self.scheduleCalendarRefreshTimer()
+        let fullStale = self.lastUpdatedAt.map {
+          Date().timeIntervalSince($0) >= TimeInterval(self.refreshIntervalMinutes * 60)
+        } ?? true
+        if fullStale {
+          await self.refresh()
+        } else if self.hasConnectedGoogleAccount {
+          await self.refreshCalendarOnly()
+        }
       }
     }
   }
@@ -3510,15 +3734,111 @@ final class StatusStore {
     }
   }
 
-  /// Schedules a lightweight clock used only for menu bar countdown text.
-  private func scheduleMenuBarClockTimer() {
-    menuBarClockTimer?.invalidate()
-    menuBarClockTimer = Timer.scheduledTimer(withTimeInterval: Self.menuBarClockRefreshSeconds, repeats: true) { [weak self] _ in
-      Task { @MainActor in
-        self?.advanceClock()
+  /// Computes the exact next timestamp when the menu bar title, meeting alert,
+  /// or (while open) in-menu highlight changes. Returns `nil` when nothing is pending
+  /// so Dayline sleeps with zero timer wakeups.
+  static func nextClockTransitionDate(
+    after now: Date,
+    events: [CalendarEventItem],
+    alertPool: [CalendarEventItem],
+    isCalendarSectionVisible: Bool,
+    menuBarLeadMinutes: Int,
+    meetingAlertEnabled: Bool,
+    meetingAlertLeadMinutes: Int,
+    meetingAlertRequiresMeetingLink: Bool,
+    dismissedAlertIDs: Set<String>,
+    snoozedAlertUntilByID: [String: Date],
+    isMenuOpen: Bool
+  ) -> Date? {
+    var earliest: Date?
+    func consider(_ date: Date) {
+      guard date > now else { return }
+      if let current = earliest {
+        if date < current { earliest = date }
+      } else {
+        earliest = date
       }
     }
-    menuBarClockTimer?.tolerance = 2
+
+    if isCalendarSectionVisible {
+      let lead = TimeInterval(menuBarLeadMinutes * 60)
+      for event in events where !event.isAllDay && event.endDate > now {
+        consider(event.startDate.addingTimeInterval(-lead))
+        consider(event.startDate)
+        consider(event.endDate)
+      }
+      if let active = CalendarEventItem.menuBarCandidate(in: events, at: now, leadTime: lead) {
+        let secondsUntilStart = active.startDate.timeIntervalSince(now)
+        if secondsUntilStart > 30 {
+          let mins = max(1, Int(ceil(secondsUntilStart / 60)))
+          if mins == 1 {
+            consider(active.startDate.addingTimeInterval(-30))
+          } else {
+            consider(active.startDate.addingTimeInterval(-TimeInterval((mins - 1) * 60)))
+          }
+        }
+      }
+    }
+
+    if isMenuOpen {
+      for event in events where !event.isAllDay && event.endDate > now {
+        consider(event.startDate)
+        consider(event.endDate)
+      }
+    }
+
+    if meetingAlertEnabled {
+      let alertLead = TimeInterval(meetingAlertLeadMinutes * 60)
+      for event in alertPool where !event.isAllDay && event.endDate > now {
+        let eventID = event.deduplicationKey ?? event.id
+        guard !dismissedAlertIDs.contains(eventID) else { continue }
+        if meetingAlertRequiresMeetingLink && !event.hasMeetingLink { continue }
+        consider(event.startDate.addingTimeInterval(-alertLead))
+        let snoozedUntil = snoozedAlertUntilByID[eventID]
+        if let snoozedUntil {
+          consider(snoozedUntil)
+        }
+        consider(meetingAlertEligibilityEnd(for: event, snoozedUntil: snoozedUntil))
+      }
+    }
+
+    return earliest
+  }
+
+  /// Schedules a single-shot clock timer for the exact next menu bar or alert transition.
+  /// When no transition is upcoming, no timer is scheduled (zero idle wakeups).
+  private func scheduleMenuBarClockTimer(now: Date = Date()) {
+    menuBarClockTimer?.invalidate()
+    menuBarClockTimer = nil
+
+    let alertPool = CalendarEventItem.mergedAgenda(googleSourceEvents + appleSourceEvents)
+    guard let nextDate = Self.nextClockTransitionDate(
+      after: now,
+      events: events,
+      alertPool: alertPool,
+      isCalendarSectionVisible: isCalendarSectionVisible,
+      menuBarLeadMinutes: menuBarEventLeadTimeMinutes,
+      meetingAlertEnabled: meetingAlertEnabled,
+      meetingAlertLeadMinutes: meetingAlertLeadMinutes,
+      meetingAlertRequiresMeetingLink: meetingAlertRequiresMeetingLink,
+      dismissedAlertIDs: dismissedMeetingAlertEventIDs,
+      snoozedAlertUntilByID: snoozedMeetingAlertUntilByEventID,
+      isMenuOpen: isMenuOpen
+    ) else {
+      return
+    }
+
+    let delay = max(0.25, nextDate.timeIntervalSince(now) + 0.05)
+    let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.advanceClock()
+        self.scheduleMenuBarClockTimer()
+      }
+    }
+    timer.tolerance = delay > 60 ? min(5, delay * 0.02) : 0.25
+    RunLoop.main.add(timer, forMode: .common)
+    menuBarClockTimer = timer
   }
 
   /// Runs a Google authorization and assigns its tokens only after identity verification.

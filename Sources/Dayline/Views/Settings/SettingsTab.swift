@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// Top-level grouping for the settings window tabs.
 enum SettingsTab: String, CaseIterable, Identifiable {

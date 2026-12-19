@@ -1,219 +1,250 @@
 import AppKit
-import MarkdownEngine
-import SwiftUI
+import Foundation
 
-/// Native visual defaults shared by the note editor and its rendering tests.
-enum NoteEditorAppearance {
-  static let bodyFont = NSFont.systemFont(ofSize: 14)
-}
+/// Pure AppKit window controller for creating and editing local Markdown notes.
+@MainActor
+final class NoteEditorWindowController: NSWindowController, NSWindowDelegate, NoteFormattingTarget {
+  private let store: StatusStore
+  private let request: NoteEditorRequest
+  private let onClose: () -> Void
 
-/// Stock SwiftUI window for creating notes and editing note text locally.
-struct NoteEditorView: View {
-  @Environment(StatusStore.self) private var store
-  @Environment(\.dismiss) private var dismiss
+  let textView: MarkdownTextView
+  private let errorLabel = AppKitUI.label("", font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+  private let cancelButton: ClosureButton
+  private let saveButton: ClosureButton
+  private var storeObserverToken: UUID?
 
-  /// Window request that seeds the editor.
-  let request: NoteEditorRequest
+  init(store: StatusStore, request: NoteEditorRequest, onClose: @escaping () -> Void) {
+    self.store = store
+    self.request = request
+    self.onClose = onClose
 
-  @StateObject private var draft = NoteEditorDraft()
-  @State private var linkURL = ""
-  @State private var isShowingLinkPrompt = false
+    let disableSpelling = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+    let style = DaylineMarkdownStyle.configuration(compact: false, disableSpellChecking: disableSpelling)
+    self.textView = MarkdownTextView(style: style, isEditable: true)
+    self.cancelButton = ClosureButton(title: "Cancel", onPress: {})
+    self.saveButton = ClosureButton(title: "Save", onPress: {})
 
-  var body: some View {
-    VStack(spacing: 0) {
-      NativeTextViewWrapper(
-        text: $draft.text,
-        configuration: draft.markdownConfiguration,
-        fontName: NoteEditorAppearance.bodyFont.fontName,
-        fontSize: NoteEditorAppearance.bodyFont.pointSize,
-        documentId: existingNoteID ?? draft.editorDocumentID
-      )
-        .accessibilityIdentifier("noteEditor.text")
-        .padding(.horizontal, 8)
-        .padding(.top, 4)
-
-      HStack(alignment: .bottom, spacing: 12) {
-        if let errorMessage = draft.errorMessage {
-          Text(errorMessage)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .help(errorMessage)
-            .accessibilityIdentifier("noteEditor.error")
-        }
-
-        Spacer()
-
-        GlassEffectContainer(spacing: 8) {
-          HStack(spacing: 8) {
-            Button("Cancel") {
-              dismiss()
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityIdentifier("noteEditor.cancel")
-
-            Button("Save", action: save)
-              .buttonStyle(.glassProminent)
-              .buttonBorderShape(.capsule)
-              .keyboardShortcut(.defaultAction)
-              .disabled(!canSave)
-              .accessibilityIdentifier("noteEditor.save")
-          }
-        }
-      }
-      .padding(.horizontal, 14)
-      .padding(.bottom, 12)
-    }
-    .frame(minWidth: 440, minHeight: 320)
-    .navigationTitle(request.isExisting ? "Note" : "New Note")
-    .background {
-      WindowLevelConfigurator(keepOnTop: store.notesKeepOnTop)
-    }
-    .focusedSceneValue(
-      \.noteFormattingActions,
-      NoteFormattingActions(perform: performFormatting)
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false
     )
-    .alert("Insert Link", isPresented: $isShowingLinkPrompt) {
-      TextField("URL", text: $linkURL)
-      Button("Cancel", role: .cancel) {
-        linkURL = ""
-      }
-      Button("Insert") {
-        draft.formatting.performLink(url: linkURL.trimmingCharacters(in: .whitespacesAndNewlines))
-        linkURL = ""
-      }
-      .disabled(linkURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    } message: {
-      Text("Enter the destination URL for the selected text.")
+    window.title = request.isExisting ? "Note" : "New Note"
+    window.minSize = NSSize(width: 440, height: 320)
+    window.isReleasedWhenClosed = false
+    window.level = store.notesKeepOnTop ? .floating : .normal
+
+    super.init(window: window)
+    window.delegate = self
+
+    cancelButton.onPress = { [weak self] in self?.close() }
+    saveButton.onPress = { [weak self] in self?.save() }
+
+    buildUI()
+    loadInitialNote()
+    updateSaveEnabled()
+
+    storeObserverToken = store.addObserver { [weak self] in
+      guard let self else { return }
+      self.window?.level = self.store.notesKeepOnTop ? .floating : .normal
     }
-    .onAppear(perform: loadInitialNoteIfNeeded)
-  }
-
-  private func performFormatting(_ action: NoteFormattingAction) {
-    if case .link = action {
-      isShowingLinkPrompt = true
-    } else {
-      draft.formatting.perform(action)
-    }
-  }
-
-  /// Whether the current editor contents can be saved locally.
-  private var canSave: Bool {
-    !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
-  /// Seeds the editor from the cached note for existing-note windows.
-  private func loadInitialNoteIfNeeded() {
-    guard !draft.hasLoadedInitialNote else {
-      return
-    }
-    draft.hasLoadedInitialNote = true
-
-    guard case .existing(let noteID) = request else {
-      return
-    }
-
-    guard let note = store.localNote(withID: noteID) else {
-      draft.errorMessage = "Note was not found."
-      return
-    }
-
-    draft.text = note.text
-  }
-
-  /// Saves the editor contents as a local note.
-  private func save() {
-    guard canSave else {
-      return
-    }
-
-    draft.errorMessage = nil
-
-    do {
-      try store.saveLocalNote(id: existingNoteID, text: draft.text)
-      dismiss()
-    } catch {
-      draft.errorMessage = error.localizedDescription.compactLine(limit: 140)
-    }
-  }
-
-  /// Existing note identifier when this editor is updating a local note.
-  private var existingNoteID: LocalNoteItem.ID? {
-    guard case .existing(let noteID) = request else {
-      return nil
-    }
-    return noteID
-  }
-}
-
-/// Applies the keep-on-top preference to the hosting window.
-private struct WindowLevelConfigurator: NSViewRepresentable {
-  let keepOnTop: Bool
-
-  func makeNSView(context: Context) -> WindowLevelConfiguratorView {
-    WindowLevelConfiguratorView(keepOnTop: keepOnTop)
-  }
-
-  func updateNSView(_ nsView: WindowLevelConfiguratorView, context: Context) {
-    nsView.apply(keepOnTop: keepOnTop)
-  }
-}
-
-private final class WindowLevelConfiguratorView: NSView {
-  private var keepOnTop: Bool
-
-  init(keepOnTop: Bool) {
-    self.keepOnTop = keepOnTop
-    super.init(frame: .zero)
   }
 
   @available(*, unavailable)
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
+  required init?(coder: NSCoder) { fatalError() }
+
+  deinit {
+    if let token = storeObserverToken {
+      let s = store
+      Task { @MainActor in s.removeObserver(token) }
+    }
   }
 
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    apply(keepOnTop: keepOnTop)
+  private func buildUI() {
+    guard let contentView = window?.contentView else { return }
+
+    textView.setAccessibilityIdentifier("noteEditor.text")
+    textView.onTextChange = { [weak self] _ in
+      self?.updateSaveEnabled()
+    }
+    textView.onLinkShortcutRequested = { [weak self] in
+      self?.presentInsertLinkSheet()
+    }
+
+    let scrollView = NSScrollView()
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = false
+    scrollView.autohidesScrollers = true
+    scrollView.drawsBackground = false
+    scrollView.borderType = .noBorder
+    scrollView.documentView = textView
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.setAccessibilityIdentifier("noteEditor.text")
+
+    errorLabel.setAccessibilityIdentifier("noteEditor.error")
+    errorLabel.isHidden = true
+
+    cancelButton.keyEquivalent = "\u{1b}"
+    cancelButton.setAccessibilityIdentifier("noteEditor.cancel")
+
+    saveButton.keyEquivalent = "\r"
+    saveButton.setAccessibilityIdentifier("noteEditor.save")
+
+    let spacer = NSView()
+    spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    spacer.translatesAutoresizingMaskIntoConstraints = false
+
+    let footerRow = NSStackView(views: [errorLabel, spacer, cancelButton, saveButton])
+    footerRow.orientation = .horizontal
+    footerRow.alignment = .centerY
+    footerRow.spacing = 8
+    footerRow.translatesAutoresizingMaskIntoConstraints = false
+
+    contentView.addSubview(scrollView)
+    contentView.addSubview(footerRow)
+
+    NSLayoutConstraint.activate([
+      scrollView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+      scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
+      scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+      scrollView.bottomAnchor.constraint(equalTo: footerRow.topAnchor, constant: -10),
+
+      footerRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+      footerRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+      footerRow.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+    ])
   }
 
-  /// Sets the window level from the preference, defaulting back to normal.
-  func apply(keepOnTop: Bool) {
-    self.keepOnTop = keepOnTop
-    window?.level = keepOnTop ? .floating : .normal
+  private func loadInitialNote() {
+    guard case .existing(let noteID) = request else { return }
+    guard let note = store.localNote(withID: noteID) else {
+      errorLabel.stringValue = "Note was not found."
+      errorLabel.isHidden = false
+      return
+    }
+    textView.setMarkdown(note.text)
   }
+
+  private var existingNoteID: LocalNoteItem.ID? {
+    guard case .existing(let noteID) = request else { return nil }
+    return noteID
+  }
+
+  private var canSave: Bool {
+    !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func updateSaveEnabled() {
+    saveButton.isEnabled = canSave
+  }
+
+  private func save() {
+    guard canSave else { return }
+    errorLabel.isHidden = true
+    do {
+      try store.saveLocalNote(id: existingNoteID, text: textView.string)
+      close()
+    } catch {
+      errorLabel.stringValue = error.localizedDescription.compactLine(limit: 140)
+      errorLabel.isHidden = false
+    }
+  }
+
+  private func presentInsertLinkSheet() {
+    guard let window else { return }
+    let sheet = NSPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 340, height: 144),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    let titleLabel = AppKitUI.label("Insert Link", font: .systemFont(ofSize: 13, weight: .bold))
+    let messageLabel = AppKitUI.label("Enter the destination URL for the selected text.", font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lineLimit: 2)
+    let urlField = NSTextField()
+    urlField.placeholderString = "URL"
+    urlField.setAccessibilityLabel("URL")
+    urlField.setAccessibilityTitle("URL")
+    urlField.translatesAutoresizingMaskIntoConstraints = false
+
+    let insertButton = ClosureButton(title: "Insert") { [weak self, weak window, weak sheet, weak urlField] in
+      let url = urlField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if let window, let sheet { window.endSheet(sheet) }
+      if !url.isEmpty {
+        self?.textView.insertLink(url: url)
+      }
+    }
+    insertButton.keyEquivalent = "\r"
+    insertButton.isEnabled = false
+
+    let cancelBtn = ClosureButton(title: "Cancel") { [weak window, weak sheet] in
+      if let window, let sheet { window.endSheet(sheet) }
+    }
+    cancelBtn.keyEquivalent = "\u{1b}"
+
+    let fieldDelegate = LinkURLFieldDelegate { text in
+      insertButton.isEnabled = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    urlField.delegate = fieldDelegate
+    objc_setAssociatedObject(sheet, "fieldDelegate", fieldDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+    let spacer = NSView()
+    spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    let buttonRow = NSStackView(views: [spacer, cancelBtn, insertButton])
+    buttonRow.orientation = .horizontal
+    buttonRow.spacing = 8
+
+    let stack = NSStackView(views: [titleLabel, messageLabel, urlField, buttonRow])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 10
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let container = NSView()
+    container.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
+      stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16),
+      stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
+      stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
+      urlField.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+    ])
+    sheet.contentView = container
+    window.beginSheet(sheet)
+    sheet.makeFirstResponder(urlField)
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    if let token = storeObserverToken {
+      store.removeObserver(token)
+      storeObserverToken = nil
+    }
+    onClose()
+  }
+
+  // MARK: - NoteFormattingTarget
+
+  @objc func formatBold(_ sender: Any?) { textView.performFormatting(.bold) }
+  @objc func formatItalic(_ sender: Any?) { textView.performFormatting(.italic) }
+  @objc func formatStrikethrough(_ sender: Any?) { textView.performFormatting(.strikethrough) }
+  @objc func formatInlineCode(_ sender: Any?) { textView.performFormatting(.inlineCode) }
+  @objc func formatLink(_ sender: Any?) { textView.performFormatting(.link) }
+  @objc func formatUnorderedList(_ sender: Any?) { textView.performFormatting(.unorderedList) }
+  @objc func formatOrderedList(_ sender: Any?) { textView.performFormatting(.orderedList) }
+  @objc func formatBlockquote(_ sender: Any?) { textView.performFormatting(.blockquote) }
+  @objc func formatHeading1(_ sender: Any?) { textView.performFormatting(.heading(1)) }
+  @objc func formatHeading2(_ sender: Any?) { textView.performFormatting(.heading(2)) }
+  @objc func formatHeading3(_ sender: Any?) { textView.performFormatting(.heading(3)) }
 }
 
-/// Observable draft state for the note editor window.
-private final class NoteEditorDraft: ObservableObject {
-  /// Stable identity used to isolate undo history and formatting commands.
-  let editorDocumentID = UUID().uuidString
-
-  /// Per-editor formatting bridge so shortcuts only affect the active note window.
-  let formatting = NoteFormattingBridge()
-
-  /// Markdown engine defaults plus Dayline's formatting command bridge.
-  lazy var markdownConfiguration: MarkdownEditorConfiguration = {
-    var configuration = formatting.configuration
-    if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-      configuration.spellChecking = SpellCheckingPolicy(
-        continuousSpellChecking: false,
-        grammarChecking: false,
-        automaticSpellingCorrection: false
-      )
+private final class LinkURLFieldDelegate: NSObject, NSTextFieldDelegate {
+  private let onChange: (String) -> Void
+  init(onChange: @escaping (String) -> Void) { self.onChange = onChange }
+  func controlTextDidChange(_ obj: Notification) {
+    if let field = obj.object as? NSTextField {
+      onChange(field.stringValue)
     }
-    return configuration
-  }()
-
-  /// Editable note body.
-  @Published var text = ""
-
-  /// Compact save/load error text.
-  @Published var errorMessage: String?
-
-  /// Whether the initial cached note has been copied into this draft.
-  @Published var hasLoadedInitialNote = false
+  }
 }

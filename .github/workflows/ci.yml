@@ -5,6 +5,12 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      only_testing:
+        description: Optional -only-testing target (e.g. DaylineUITests/DaylineUITests/testOpensSettings)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -103,7 +109,15 @@ jobs:
           sudo xcrun automationmodetool enable-automationmode-without-authentication
 
       - name: Run XCUITests
-        run: ./script/ui_test.sh
+        env:
+          DAYLINE_UI_TEST_CI: "1"
+          ONLY_TESTING: ${{ inputs.only_testing }}
+        run: |
+          if [[ -n "$ONLY_TESTING" ]]; then
+            ./script/ui_test.sh "-only-testing:$ONLY_TESTING"
+          else
+            ./script/ui_test.sh
+          fi
 
       - name: Upload UI test evidence
         if: always()

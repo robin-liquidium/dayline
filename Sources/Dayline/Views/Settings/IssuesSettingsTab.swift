@@ -1,530 +1,433 @@
-import SwiftUI
+import AppKit
+import Foundation
 
-/// Linear issue defaults and menu ordering settings.
-struct IssuesSettingsTab: View {
-  @Environment(StatusStore.self) private var store
-  @State private var linearCreateTeams: [LinearTeamOption] = []
-  @State private var linearCreateProjects: [LinearProjectOption] = []
-  @State private var linearCreateLabels: [LinearLabelOption] = []
-  @State private var isLoadingLinearCreateDefaults = false
-  @State private var linearCreateDefaultsError: String?
+/// Pure AppKit Issues settings tab (menu order, click behavior, filters, row fields, provider defaults).
+@MainActor
+final class IssuesSettingsTabController: SettingsTabController {
+  private let store: StatusStore
+  let view = NSStackView()
+  var rootView: NSView { view }
 
-  var body: some View {
-    Form {
-      Section {
-        Toggle("Show issues in menu", isOn: showsLinearSectionBinding)
-          .accessibilityIdentifier("settings.showsLinearSection")
+  private var linearTeams: [LinearTeamOption] = []
+  private var linearProjects: [LinearProjectOption] = []
+  private var linearLabels: [LinearLabelOption] = []
+  private var isLoadingLinearDefaults = false
+  private var linearDefaultsError: String?
+  private var hasStartedLoadingLinear = false
 
-        if isLinearConnected {
-          Picker("Linear issue order", selection: linearIssueOrderBinding) {
-            ForEach(LinearIssueOrder.allCases) { order in
-              Text(order.label).tag(order)
-            }
-          }
-          .disabled(!store.showsLinearSection)
-          .accessibilityIdentifier("settings.linearIssueOrder")
-        }
-      } header: {
-        Label("Menu", systemImage: "list.bullet")
-      }
-
-      Section {
-        Picker("Click an issue", selection: Bindable(store).issueClickAction) {
-          ForEach(IssueClickAction.allCases) { action in
-            Text(action.label).tag(action)
-          }
-        }
-        .accessibilityIdentifier("settings.issueClickAction")
-
-        Picker("Alternate click modifier", selection: Bindable(store).issueClickModifier) {
-          ForEach(IssueClickModifier.allCases) { modifier in
-            Text(modifier.label).tag(modifier)
-          }
-        }
-        .accessibilityIdentifier("settings.issueClickModifier")
-      } header: {
-        Label("Opening issues", systemImage: "cursorarrow.click")
-      } footer: {
-        Text("Applies to Linear and GitHub. \(store.issueClickHint) Space still shows details while hovering.")
-      }
-      .disabled(!store.showsLinearSection)
-
-      if isLinearConnected || isGitHubConnected {
-        Section {
-          if isLinearConnected {
-            Picker("Linear issues", selection: linearIssueFilterBinding) {
-              ForEach(IssueAssigneeFilter.allCases) { filter in
-                Text(filter.label).tag(filter)
-              }
-            }
-            .accessibilityIdentifier("settings.linearIssueFilter")
-          }
-
-          if isGitHubConnected {
-            Picker("GitHub issues", selection: githubIssueFilterBinding) {
-              ForEach(IssueAssigneeFilter.allCases) { filter in
-                Text(filter.label).tag(filter)
-              }
-            }
-            .accessibilityIdentifier("settings.githubIssueFilter")
-          }
-        } header: {
-          Label("Shown issues", systemImage: "line.3.horizontal.decrease.circle")
-        }
-        .disabled(!store.showsLinearSection)
-      }
-
-      if isLinearConnected || isGitHubConnected || store.appleRemindersConnected {
-        Section {
-          if isLinearConnected || isGitHubConnected {
-            Toggle("Assignee", isOn: issueRowFieldBinding(for: .assignee))
-              .accessibilityIdentifier("settings.issueRowFieldAssignee")
-            Toggle("Labels", isOn: issueRowFieldBinding(for: .labels))
-              .accessibilityIdentifier("settings.issueRowFieldLabels")
-          }
-          if isLinearConnected {
-            Toggle("Project (Linear)", isOn: issueRowFieldBinding(for: .project))
-              .accessibilityIdentifier("settings.issueRowFieldProject")
-          }
-          if isLinearConnected || isGitHubConnected {
-            Toggle("Last updated", isOn: issueRowFieldBinding(for: .updated))
-              .accessibilityIdentifier("settings.issueRowFieldUpdated")
-          }
-          if isLinearConnected || store.appleRemindersConnected {
-            Toggle("Due date", isOn: issueRowFieldBinding(for: .dueDate))
-              .accessibilityIdentifier("settings.issueRowFieldDueDate")
-          }
-        } header: {
-          Label("Issue details", systemImage: "text.line.first.and.arrowtriangle.forward")
-        }
-        .disabled(!store.showsLinearSection)
-      }
-
-      Section {
-        if isLinearConnected {
-          linearDefaults
-        } else {
-          Text("Connect Linear in Accounts to configure new Linear issue defaults.")
-            .foregroundStyle(.secondary)
-        }
-      } header: {
-        Label("New Linear issues", systemImage: "square.and.pencil")
-      } footer: {
-        if let linearCreateDefaultsError {
-          Text(linearCreateDefaultsError)
-            .accessibilityIdentifier("settings.linearCreateDefaultsError")
-        }
-      }
-
-      Section {
-        if isGitHubConnected {
-          Picker("Default repository", selection: githubDefaultRepoBinding) {
-            Text("None").tag("")
-            ForEach(store.githubAccount.repositories.filter(\.isEnabled)) { repository in
-              Text(repository.fullName).tag(repository.fullName)
-            }
-          }
-          .accessibilityIdentifier("settings.githubCreateDefaultRepo")
-        } else {
-          Text("Connect GitHub in Accounts to configure new GitHub issue defaults.")
-            .foregroundStyle(.secondary)
-        }
-      } header: {
-        Label("New GitHub issues", systemImage: "square.and.pencil")
-      }
-
-      Section {
-        if store.appleRemindersConnected {
-          Picker("Default list", selection: appleReminderDefaultListBinding) {
-            if !store.writableAppleReminderLists.contains(where: {
-              $0.id == store.appleReminderCreateDefaultListID
-            }) {
-              Text("No writable enabled list").tag(store.appleReminderCreateDefaultListID)
-            }
-            ForEach(store.writableAppleReminderLists) { list in
-              Text("\(list.title) · \(list.sourceName)").tag(list.id)
-            }
-          }
-          .disabled(store.writableAppleReminderLists.isEmpty)
-          .accessibilityIdentifier("settings.appleReminderDefaultList")
-
-          LabeledContent("Default priority") {
-            ColoredMenuPicker(
-              selection: appleReminderDefaultPriorityBinding,
-              items: AppleReminderPriority.allCases.map { priority in
-                let style = appleReminderPriorityStyle(priority)
-                return ColoredMenuPickerItem(
-                  tag: String(priority.rawValue),
-                  title: priority.label,
-                  symbolName: style.systemImage,
-                  color: style.color
-                )
-              }
-            )
-          }
-          .accessibilityIdentifier("settings.appleReminderDefaultPriority")
-        } else {
-          Text("Connect Apple Reminders in Accounts to configure new reminder defaults.")
-            .foregroundStyle(.secondary)
-        }
-      } header: {
-        Label("New reminders", systemImage: "checklist")
-      }
-    }
-    .formStyle(.grouped)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .task(id: isLinearConnected) {
-      guard isLinearConnected else {
-        linearCreateTeams = []
-        linearCreateProjects = []
-        linearCreateLabels = []
-        linearCreateDefaultsError = nil
-        return
-      }
-      await loadLinearCreateDefaults()
-    }
+  init(store: StatusStore) {
+    self.store = store
+    view.orientation = .vertical
+    view.alignment = .leading
+    view.spacing = 18
+    view.translatesAutoresizingMaskIntoConstraints = false
+    refresh()
+    loadLinearDefaultsIfNeeded()
   }
 
-  /// Whether Linear is ready for authenticated settings requests.
   private var isLinearConnected: Bool {
     store.connectionStatuses.first(where: { $0.provider == .linear })?.isConnected == true
   }
 
-  /// Whether GitHub is connected for issue fetching.
   private var isGitHubConnected: Bool {
     store.connectionStatuses.first(where: { $0.provider == .github })?.isConnected == true
   }
 
-  /// Binding that persists one optional issue row field.
-  private func issueRowFieldBinding(for field: IssueRowFields) -> Binding<Bool> {
-    Binding(
-      get: { store.issueRowFields.contains(field) },
-      set: { store.setIssueRowField(field, enabled: $0) }
-    )
+  private var linearProjectOptions: [LinearProjectOption] {
+    linearProjects.filter { $0.teamIDs.isEmpty || $0.teamIDs.contains(store.linearIssueCreateDefaultTeamID) }
   }
 
-  /// Binding that forwards the Linear issue filter to the store.
-  private var linearIssueFilterBinding: Binding<IssueAssigneeFilter> {
-    Binding(
-      get: { store.linearIssueFilter },
-      set: { store.setLinearIssueFilter($0) }
-    )
+  private var linearStatusOptions: [LinearWorkflowState] {
+    linearTeams.first { $0.id == store.linearIssueCreateDefaultTeamID }?.states ?? []
   }
 
-  /// Binding that forwards the GitHub issue filter to the store.
-  private var githubIssueFilterBinding: Binding<IssueAssigneeFilter> {
-    Binding(
-      get: { store.githubIssueFilter },
-      set: { store.setGitHubIssueFilter($0) }
-    )
-  }
+  func refresh() {
+    loadLinearDefaultsIfNeeded()
+    for sub in view.arrangedSubviews {
+      view.removeArrangedSubview(sub)
+      sub.removeFromSuperview()
+    }
 
-  /// Binding that persists the default repository for new GitHub issues.
-  private var githubDefaultRepoBinding: Binding<String> {
-    Binding(
-      get: { store.githubIssueCreateDefaultRepo },
-      set: { store.githubIssueCreateDefaultRepo = $0 }
-    )
-  }
+    var sections: [NSView] = []
+    sections.append(buildMenuSection())
+    sections.append(buildOpeningSection())
+    if isLinearConnected || isGitHubConnected {
+      sections.append(buildShownIssuesSection())
+    }
+    if isLinearConnected || isGitHubConnected || store.appleRemindersConnected {
+      sections.append(buildIssueDetailsSection())
+    }
+    sections.append(buildNewLinearSection())
+    sections.append(buildNewGitHubSection())
+    sections.append(buildNewRemindersSection())
 
-  /// Binding that persists the list preselected by the Apple Reminder creator.
-  private var appleReminderDefaultListBinding: Binding<String> {
-    Binding(
-      get: { store.appleReminderCreateDefaultListID },
-      set: { store.setAppleReminderCreateDefaultListID($0) }
-    )
-  }
-
-  /// Binding that persists the priority preselected by the Apple Reminder creator.
-  private var appleReminderDefaultPriorityBinding: Binding<String> {
-    Binding(
-      get: { String(store.appleReminderCreateDefaultPriority.rawValue) },
-      set: {
-        store.setAppleReminderCreateDefaultPriority(
-          AppleReminderPriority(eventKitValue: Int($0) ?? 0)
-        )
-      }
-    )
-  }
-
-  /// Visual treatment for Apple Reminders' native priority levels.
-  private func appleReminderPriorityStyle(
-    _ priority: AppleReminderPriority
-  ) -> (systemImage: String, color: Color) {
-    switch priority {
-    case .high: ("exclamationmark.circle.fill", .orange)
-    case .medium: ("equal.circle.fill", .yellow)
-    case .low: ("arrow.down.circle.fill", .secondary)
-    case .none: ("ellipsis.circle", .secondary)
+    for section in sections {
+      view.addArrangedSubview(section)
+      section.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
     }
   }
 
-  /// Linear-specific defaults shown when Linear is connected.
-  @ViewBuilder
-  private var linearDefaults: some View {
-    Picker("Default team", selection: linearCreateDefaultTeamBinding) {
-      if linearCreateTeams.isEmpty {
-        Text(isLoadingLinearCreateDefaults ? "Loading..." : "Unavailable")
-          .tag(store.linearIssueCreateDefaultTeamID)
-      } else {
-        ForEach(linearCreateTeams) { team in
-          Text(team.label).tag(team.id)
+  private func buildMenuSection() -> NSView {
+    let section = GroupedFormSectionView(title: "Menu", systemImage: "list.bullet")
+    _ = section.addToggleRow(
+      "Show issues in menu",
+      isOn: store.showsLinearSection,
+      identifier: "settings.showsLinearSection"
+    ) { [weak self] on in
+      self?.store.setShowsLinearSection(on)
+    }
+
+    if isLinearConnected {
+      let popup = makePopup(
+        items: LinearIssueOrder.allCases.map { ($0.rawValue, $0.label) },
+        selected: store.linearIssueOrder.rawValue,
+        enabled: store.showsLinearSection,
+        identifier: "settings.linearIssueOrder"
+      ) { [weak self] raw in
+        if let order = LinearIssueOrder(rawValue: raw) {
+          self?.store.setLinearIssueOrder(order)
         }
       }
+      section.addLabeledRow("Linear issue order", control: popup)
     }
-    .disabled(linearCreateTeams.isEmpty)
-    .accessibilityIdentifier("settings.linearCreateDefaultTeam")
+    return section
+  }
 
-    LabeledContent("Default status") {
-      ColoredMenuPicker(
-        selection: linearCreateDefaultStateBinding,
-        items: linearCreateDefaultStatusOptions.map { state in
-          ColoredMenuPickerItem(
-            tag: state.id,
-            title: state.name,
-            symbolName: statusIcon(for: state),
-            color: statusColor(for: state)
-          )
+  private func buildOpeningSection() -> NSView {
+    let section = GroupedFormSectionView(
+      title: "Opening issues",
+      systemImage: "cursorarrow.click",
+      footer: "Applies to Linear and GitHub. \(store.issueClickHint) Space still shows details while hovering."
+    )
+    let actionPopup = makePopup(
+      items: IssueClickAction.allCases.map { ($0.rawValue, $0.label) },
+      selected: store.issueClickAction.rawValue,
+      enabled: store.showsLinearSection,
+      identifier: "settings.issueClickAction"
+    ) { [weak self] raw in
+      if let action = IssueClickAction(rawValue: raw) {
+        self?.store.issueClickAction = action
+      }
+    }
+    section.addLabeledRow("Click an issue", control: actionPopup)
+
+    let modPopup = makePopup(
+      items: IssueClickModifier.allCases.map { ($0.rawValue, $0.label) },
+      selected: store.issueClickModifier.rawValue,
+      enabled: store.showsLinearSection,
+      identifier: "settings.issueClickModifier"
+    ) { [weak self] raw in
+      if let mod = IssueClickModifier(rawValue: raw) {
+        self?.store.issueClickModifier = mod
+      }
+    }
+    section.addLabeledRow("Alternate click modifier", control: modPopup)
+    return section
+  }
+
+  private func buildShownIssuesSection() -> NSView {
+    let section = GroupedFormSectionView(title: "Shown issues", systemImage: "line.3.horizontal.decrease.circle")
+    if isLinearConnected {
+      let popup = makePopup(
+        items: IssueAssigneeFilter.allCases.map { ($0.rawValue, $0.label) },
+        selected: store.linearIssueFilter.rawValue,
+        enabled: store.showsLinearSection,
+        identifier: "settings.linearIssueFilter"
+      ) { [weak self] raw in
+        if let f = IssueAssigneeFilter(rawValue: raw) {
+          self?.store.setLinearIssueFilter(f)
+        }
+      }
+      section.addLabeledRow("Linear issues", control: popup)
+    }
+    if isGitHubConnected {
+      let popup = makePopup(
+        items: IssueAssigneeFilter.allCases.map { ($0.rawValue, $0.label) },
+        selected: store.githubIssueFilter.rawValue,
+        enabled: store.showsLinearSection,
+        identifier: "settings.githubIssueFilter"
+      ) { [weak self] raw in
+        if let f = IssueAssigneeFilter(rawValue: raw) {
+          self?.store.setGitHubIssueFilter(f)
+        }
+      }
+      section.addLabeledRow("GitHub issues", control: popup)
+    }
+    return section
+  }
+
+  private func buildIssueDetailsSection() -> NSView {
+    let section = GroupedFormSectionView(title: "Issue details", systemImage: "text.line.first.and.arrowtriangle.forward")
+    let enabled = store.showsLinearSection
+    if isLinearConnected || isGitHubConnected {
+      _ = section.addToggleRow("Assignee", isOn: store.issueRowFields.contains(.assignee), isEnabled: enabled, identifier: "settings.issueRowFieldAssignee") { [weak self] on in
+        self?.store.setIssueRowField(.assignee, enabled: on)
+      }
+      _ = section.addToggleRow("Labels", isOn: store.issueRowFields.contains(.labels), isEnabled: enabled, identifier: "settings.issueRowFieldLabels") { [weak self] on in
+        self?.store.setIssueRowField(.labels, enabled: on)
+      }
+    }
+    if isLinearConnected {
+      _ = section.addToggleRow("Project (Linear)", isOn: store.issueRowFields.contains(.project), isEnabled: enabled, identifier: "settings.issueRowFieldProject") { [weak self] on in
+        self?.store.setIssueRowField(.project, enabled: on)
+      }
+    }
+    if isLinearConnected || isGitHubConnected {
+      _ = section.addToggleRow("Last updated", isOn: store.issueRowFields.contains(.updated), isEnabled: enabled, identifier: "settings.issueRowFieldUpdated") { [weak self] on in
+        self?.store.setIssueRowField(.updated, enabled: on)
+      }
+    }
+    if isLinearConnected || store.appleRemindersConnected {
+      _ = section.addToggleRow("Due date", isOn: store.issueRowFields.contains(.dueDate), isEnabled: enabled, identifier: "settings.issueRowFieldDueDate") { [weak self] on in
+        self?.store.setIssueRowField(.dueDate, enabled: on)
+      }
+    }
+    return section
+  }
+
+  private func buildNewLinearSection() -> NSView {
+    let errLabel: NSView? = linearDefaultsError.map { text in
+      let lbl = AppKitUI.label(text, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lineLimit: 0)
+      lbl.setAccessibilityIdentifier("settings.linearCreateDefaultsError")
+      return lbl
+    }
+    let section = GroupedFormSectionView(title: "New Linear issues", systemImage: "square.and.pencil", footerView: errLabel)
+    guard isLinearConnected else {
+      section.addRow(AppKitUI.label("Connect Linear in Accounts to configure new Linear issue defaults.", color: .secondaryLabelColor))
+      return section
+    }
+
+    let teamItems: [(String, String)] = linearTeams.isEmpty
+      ? [(store.linearIssueCreateDefaultTeamID, isLoadingLinearDefaults ? "Loading..." : "Unavailable")]
+      : linearTeams.map { ($0.id, $0.label) }
+    let teamPopup = makePopup(
+      items: teamItems,
+      selected: store.linearIssueCreateDefaultTeamID,
+      enabled: !linearTeams.isEmpty,
+      identifier: "settings.linearCreateDefaultTeam"
+    ) { [weak self] teamID in
+      guard let self else { return }
+      self.store.setLinearIssueCreateDefaultTeamID(teamID)
+      if let team = self.linearTeams.first(where: { $0.id == teamID }) {
+        let state = team.states.first(where: { $0.type == "unstarted" }) ?? team.states.first
+        self.store.setLinearIssueCreateDefaultStateID(state?.id ?? "")
+      }
+      if !self.store.linearIssueCreateDefaultProjectID.isEmpty,
+         !self.linearProjects.isEmpty,
+         !self.linearProjectOptions.contains(where: { $0.id == self.store.linearIssueCreateDefaultProjectID }) {
+        self.store.setLinearIssueCreateDefaultProjectID("")
+      }
+      Task { await self.loadLinearLabels() }
+    }
+    section.addLabeledRow("Default team", control: teamPopup)
+
+    let statusPicker = ColoredPopUpButton(
+      items: linearStatusOptions.map { st in
+        let style = AppKitUI.linearStatusStyle(for: st)
+        return ColoredMenuPickerItem(tag: st.id, title: st.name, symbolName: style.symbol, color: style.color)
+      },
+      selectedTag: store.linearIssueCreateDefaultStateID
+    ) { [weak self] id in
+      self?.store.setLinearIssueCreateDefaultStateID(id)
+    }
+    statusPicker.isEnabled = !linearStatusOptions.isEmpty
+    statusPicker.setAccessibilityIdentifier("settings.linearCreateDefaultStatus")
+    section.addLabeledRow("Default status", control: statusPicker)
+
+    let prioPicker = ColoredPopUpButton(
+      items: LinearPriorityOption.allCases.map { p in
+        let style = AppKitUI.linearPriorityStyle(for: p.value)
+        return ColoredMenuPickerItem(tag: String(p.value), title: p.label, symbolName: style.symbol, color: style.color)
+      },
+      selectedTag: String(store.linearIssueCreateDefaultPriority)
+    ) { [weak self] raw in
+      self?.store.setLinearIssueCreateDefaultPriority(Int(raw) ?? 0)
+    }
+    prioPicker.setAccessibilityIdentifier("settings.linearCreateDefaultPriority")
+    section.addLabeledRow("Default priority", control: prioPicker)
+
+    let projectItems = [("", "None")] + linearProjectOptions.map { ($0.id, $0.label) }
+    let projectPopup = makePopup(
+      items: projectItems,
+      selected: store.linearIssueCreateDefaultProjectID,
+      enabled: true,
+      identifier: "settings.linearCreateDefaultProject"
+    ) { [weak self] id in
+      self?.store.setLinearIssueCreateDefaultProjectID(id)
+    }
+    section.addLabeledRow("Default project", control: projectPopup)
+
+    let labelPicker = ColoredPopUpButton(
+      items: [ColoredMenuPickerItem(tag: "", title: "None", symbolName: nil, color: .secondaryLabelColor)]
+        + linearLabels.map { l in
+          ColoredMenuPickerItem(tag: l.id, title: l.label, symbolName: "circle.fill", color: NSColor(linearHex: l.color))
         },
-        isEnabled: !linearCreateDefaultStatusOptions.isEmpty
-      )
+      selectedTag: store.linearIssueCreateDefaultLabelID
+    ) { [weak self] id in
+      self?.store.setLinearIssueCreateDefaultLabelID(id)
     }
-    .accessibilityIdentifier("settings.linearCreateDefaultStatus")
+    labelPicker.setAccessibilityIdentifier("settings.linearCreateDefaultLabel")
+    section.addLabeledRow("Default label", control: labelPicker)
 
-    LabeledContent("Default priority") {
-      ColoredMenuPicker(
-        selection: linearCreateDefaultPriorityTagBinding,
-        items: LinearPriorityOption.allCases.map { priority in
-          ColoredMenuPickerItem(
-            tag: String(priority.value),
-            title: priority.label,
-            symbolName: priorityStyle(for: priority).systemImage,
-            color: priorityStyle(for: priority).color
-          )
-        }
-      )
+    return section
+  }
+
+  private func buildNewGitHubSection() -> NSView {
+    let section = GroupedFormSectionView(title: "New GitHub issues", systemImage: "square.and.pencil")
+    guard isGitHubConnected else {
+      section.addRow(AppKitUI.label("Connect GitHub in Accounts to configure new GitHub issue defaults.", color: .secondaryLabelColor))
+      return section
     }
-    .accessibilityIdentifier("settings.linearCreateDefaultPriority")
-
-    Picker("Default project", selection: linearCreateDefaultProjectBinding) {
-      Text("None").tag("")
-      ForEach(linearCreateProjectOptions) { project in
-        Text(project.label).tag(project.id)
-      }
+    let items = [("", "None")] + store.githubAccount.repositories.filter(\.isEnabled).map { ($0.fullName, $0.fullName) }
+    let popup = makePopup(
+      items: items,
+      selected: store.githubIssueCreateDefaultRepo,
+      enabled: true,
+      identifier: "settings.githubCreateDefaultRepo"
+    ) { [weak self] repo in
+      self?.store.githubIssueCreateDefaultRepo = repo
     }
-    .accessibilityIdentifier("settings.linearCreateDefaultProject")
+    section.addLabeledRow("Default repository", control: popup)
+    return section
+  }
 
-    LabeledContent("Default label") {
-      ColoredMenuPicker(
-        selection: linearCreateDefaultLabelBinding,
-        items: [ColoredMenuPickerItem(tag: "", title: "None", symbolName: nil, color: .secondary)]
-          + linearCreateLabels.map { label in
-            ColoredMenuPickerItem(
-              tag: label.id,
-              title: label.label,
-              symbolName: "circle.fill",
-              color: Color(linearHex: label.color)
-            )
-        }
-      )
+  private func buildNewRemindersSection() -> NSView {
+    let section = GroupedFormSectionView(title: "New reminders", systemImage: "checklist")
+    guard store.appleRemindersConnected else {
+      section.addRow(AppKitUI.label("Connect Apple Reminders in Accounts to configure new reminder defaults.", color: .secondaryLabelColor))
+      return section
     }
-    .accessibilityIdentifier("settings.linearCreateDefaultLabel")
-  }
-
-  /// Binding that persists whether the issues section appears in the menu.
-  private var showsLinearSectionBinding: Binding<Bool> {
-    Binding(
-      get: { store.showsLinearSection },
-      set: { store.setShowsLinearSection($0) }
-    )
-  }
-
-  /// Binding that forwards Linear ordering changes to the store.
-  private var linearIssueOrderBinding: Binding<LinearIssueOrder> {
-    Binding(
-      get: { store.linearIssueOrder },
-      set: { store.setLinearIssueOrder($0) }
-    )
-  }
-
-  /// Status choices belonging to the currently configured default team.
-  private var linearCreateDefaultStatusOptions: [LinearWorkflowState] {
-    linearCreateTeams.first { $0.id == store.linearIssueCreateDefaultTeamID }?.states ?? []
-  }
-
-  /// Binding that persists the default team and repairs team-scoped selections.
-  private var linearCreateDefaultTeamBinding: Binding<String> {
-    Binding(
-      get: { store.linearIssueCreateDefaultTeamID },
-      set: { teamID in
-        store.setLinearIssueCreateDefaultTeamID(teamID)
-        guard let team = linearCreateTeams.first(where: { $0.id == teamID }) else { return }
-        let state = team.states.first(where: { $0.type == "unstarted" }) ?? team.states.first
-        store.setLinearIssueCreateDefaultStateID(state?.id ?? "")
-        if !store.linearIssueCreateDefaultProjectID.isEmpty,
-           !linearCreateProjects.isEmpty,
-           !linearCreateProjectOptions.contains(where: { $0.id == store.linearIssueCreateDefaultProjectID }) {
-          store.setLinearIssueCreateDefaultProjectID("")
-        }
-        Task { await loadLinearCreateLabels() }
-      }
-    )
-  }
-
-  /// Binding that persists the default status for newly created Linear issues.
-  private var linearCreateDefaultStateBinding: Binding<String> {
-    Binding(
-      get: { store.linearIssueCreateDefaultStateID },
-      set: { store.setLinearIssueCreateDefaultStateID($0) }
-    )
-  }
-
-  /// Binding that persists the default priority as a menu tag string.
-  private var linearCreateDefaultPriorityTagBinding: Binding<String> {
-    Binding(
-      get: { String(store.linearIssueCreateDefaultPriority) },
-      set: { store.setLinearIssueCreateDefaultPriority(Int($0) ?? 0) }
-    )
-  }
-
-  /// Projects available for the configured default team.
-  private var linearCreateProjectOptions: [LinearProjectOption] {
-    linearCreateProjects.filter {
-      $0.teamIDs.isEmpty || $0.teamIDs.contains(store.linearIssueCreateDefaultTeamID)
+    let lists = store.writableAppleReminderLists
+    var listItems: [(String, String)] = []
+    if !lists.contains(where: { $0.id == store.appleReminderCreateDefaultListID }) {
+      listItems.append((store.appleReminderCreateDefaultListID, "No writable enabled list"))
     }
-  }
-
-  /// Binding that persists the default project for newly created Linear issues.
-  private var linearCreateDefaultProjectBinding: Binding<String> {
-    Binding(
-      get: { store.linearIssueCreateDefaultProjectID },
-      set: { store.setLinearIssueCreateDefaultProjectID($0) }
-    )
-  }
-
-  /// Binding that persists the default label for newly created Linear issues.
-  private var linearCreateDefaultLabelBinding: Binding<String> {
-    Binding(
-      get: { store.linearIssueCreateDefaultLabelID },
-      set: { store.setLinearIssueCreateDefaultLabelID($0) }
-    )
-  }
-
-  /// Loads Linear's team-scoped defaults and repairs stale saved IDs.
-  private func loadLinearCreateDefaults() async {
-    guard linearCreateTeams.isEmpty, !isLoadingLinearCreateDefaults else { return }
-    isLoadingLinearCreateDefaults = true
-    defer { isLoadingLinearCreateDefaults = false }
-
-    do {
-      linearCreateTeams = try await store.linearIssueCreateTeamOptions()
-      guard let team = linearCreateTeams.first(where: {
-        $0.id == store.linearIssueCreateDefaultTeamID
-      }) ?? linearCreateTeams.first else {
-        linearCreateDefaultsError = "No Linear teams are available."
-        return
-      }
-
-      if store.linearIssueCreateDefaultTeamID != team.id {
-        store.setLinearIssueCreateDefaultTeamID(team.id)
-      }
-
-      if !team.states.contains(where: { $0.id == store.linearIssueCreateDefaultStateID }) {
-        let state = team.states.first(where: { $0.type == "unstarted" }) ?? team.states.first
-        store.setLinearIssueCreateDefaultStateID(state?.id ?? "")
-      }
-
-      if !LinearPriorityOption.allCases.contains(where: {
-        $0.value == store.linearIssueCreateDefaultPriority
-      }) {
-        store.setLinearIssueCreateDefaultPriority(0)
-      }
-      linearCreateDefaultsError = nil
-    } catch {
-      linearCreateDefaultsError = error.localizedDescription.compactLine(limit: 160)
+    listItems += lists.map { ($0.id, "\($0.title) · \($0.sourceName)") }
+    let listPopup = makePopup(
+      items: listItems,
+      selected: store.appleReminderCreateDefaultListID,
+      enabled: !lists.isEmpty,
+      identifier: "settings.appleReminderDefaultList"
+    ) { [weak self] id in
+      self?.store.setAppleReminderCreateDefaultListID(id)
     }
+    section.addLabeledRow("Default list", control: listPopup)
 
-    do {
-      linearCreateProjects = try await store.linearIssueCreateProjectOptions()
-      if !store.linearIssueCreateDefaultProjectID.isEmpty,
-         !linearCreateProjectOptions.contains(where: { $0.id == store.linearIssueCreateDefaultProjectID }) {
-        store.setLinearIssueCreateDefaultProjectID("")
-      }
-    } catch {
-      linearCreateDefaultsError = linearCreateDefaultsError
-        ?? error.localizedDescription.compactLine(limit: 160)
+    let prioPicker = ColoredPopUpButton(
+      items: AppleReminderPriority.allCases.map { p in
+        let style = AppKitUI.reminderPriorityStyle(for: p)
+        return ColoredMenuPickerItem(tag: String(p.rawValue), title: p.label, symbolName: style.symbol, color: style.color)
+      },
+      selectedTag: String(store.appleReminderCreateDefaultPriority.rawValue)
+    ) { [weak self] raw in
+      self?.store.setAppleReminderCreateDefaultPriority(AppleReminderPriority(eventKitValue: Int(raw) ?? 0))
     }
-
-    await loadLinearCreateLabels()
+    prioPicker.setAccessibilityIdentifier("settings.appleReminderDefaultPriority")
+    section.addLabeledRow("Default priority", control: prioPicker)
+    return section
   }
 
-  /// Loads the labels of the configured default team and repairs a stale selection.
-  private func loadLinearCreateLabels() async {
-    let teamID = store.linearIssueCreateDefaultTeamID
-    guard !teamID.isEmpty else {
-      linearCreateLabels = []
+  private func makePopup(
+    items: [(String, String)],
+    selected: String,
+    enabled: Bool,
+    identifier: String,
+    onChange: @escaping (String) -> Void
+  ) -> NSPopUpButton {
+    let popup = ClosurePopUpButton(items: items, selected: selected, onChange: onChange)
+    popup.isEnabled = enabled
+    popup.setAccessibilityIdentifier(identifier)
+    return popup
+  }
+
+  private func loadLinearDefaultsIfNeeded() {
+    guard isLinearConnected else {
+      linearTeams = []
+      linearProjects = []
+      linearLabels = []
+      linearDefaultsError = nil
+      hasStartedLoadingLinear = false
       return
     }
+    guard !hasStartedLoadingLinear, !isLoadingLinearDefaults else { return }
+    hasStartedLoadingLinear = true
+    isLoadingLinearDefaults = true
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        self.isLoadingLinearDefaults = false
+        self.refresh()
+      }
+      do {
+        self.linearTeams = try await self.store.linearIssueCreateTeamOptions()
+        if let team = self.linearTeams.first(where: { $0.id == self.store.linearIssueCreateDefaultTeamID }) ?? self.linearTeams.first {
+          if self.store.linearIssueCreateDefaultTeamID != team.id {
+            self.store.setLinearIssueCreateDefaultTeamID(team.id)
+          }
+          if !team.states.contains(where: { $0.id == self.store.linearIssueCreateDefaultStateID }) {
+            let st = team.states.first(where: { $0.type == "unstarted" }) ?? team.states.first
+            self.store.setLinearIssueCreateDefaultStateID(st?.id ?? "")
+          }
+        }
+        self.linearDefaultsError = nil
+      } catch {
+        self.linearDefaultsError = error.localizedDescription.compactLine(limit: 160)
+      }
+      do {
+        self.linearProjects = try await self.store.linearIssueCreateProjectOptions()
+      } catch {
+        self.linearDefaultsError = self.linearDefaultsError ?? error.localizedDescription.compactLine(limit: 160)
+      }
+      await self.loadLinearLabels()
+    }
+  }
 
+  private func loadLinearLabels() async {
+    let teamID = store.linearIssueCreateDefaultTeamID
+    guard !teamID.isEmpty else {
+      linearLabels = []
+      return
+    }
     do {
       let labels = try await store.linearIssueCreateLabelOptions(teamID: teamID)
       guard store.linearIssueCreateDefaultTeamID == teamID else { return }
-      linearCreateLabels = labels
+      linearLabels = labels
       if !store.linearIssueCreateDefaultLabelID.isEmpty,
-         !linearCreateLabels.contains(where: { $0.id == store.linearIssueCreateDefaultLabelID }) {
+         !labels.contains(where: { $0.id == store.linearIssueCreateDefaultLabelID }) {
         store.setLinearIssueCreateDefaultLabelID("")
       }
     } catch {
       guard store.linearIssueCreateDefaultTeamID == teamID else { return }
-      linearCreateLabels = []
-      linearCreateDefaultsError = linearCreateDefaultsError
-        ?? error.localizedDescription.compactLine(limit: 160)
+      linearLabels = []
+    }
+  }
+}
+
+private final class ClosurePopUpButton: NSPopUpButton {
+  private let onChange: (String) -> Void
+
+  init(items: [(String, String)], selected: String, onChange: @escaping (String) -> Void) {
+    self.onChange = onChange
+    super.init(frame: .zero, pullsDown: false)
+    translatesAutoresizingMaskIntoConstraints = false
+    target = self
+    action = #selector(changed)
+    for (tag, title) in items {
+      let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+      item.representedObject = tag
+      menu?.addItem(item)
+    }
+    if let idx = itemArray.firstIndex(where: { ($0.representedObject as? String) == selected }) {
+      selectItem(at: idx)
     }
   }
 
-  /// Returns a semantic symbol for a workflow state.
-  private func statusIcon(for state: LinearWorkflowState) -> String {
-    switch state.type {
-    case "completed":
-      "checkmark.circle.fill"
-    case "started":
-      "play.circle.fill"
-    case "canceled":
-      "xmark.circle.fill"
-    case "backlog":
-      "ellipsis.circle"
-    default:
-      "circle"
-    }
-  }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
 
-  /// Returns a semantic color for a workflow state.
-  private func statusColor(for state: LinearWorkflowState) -> Color {
-    switch state.type {
-    case "completed":
-      .blue
-    case "started":
-      .yellow
-    case "canceled":
-      .red
-    default:
-      .secondary
-    }
-  }
-
-  /// Visual style for a Linear priority option.
-  private func priorityStyle(for priority: LinearPriorityOption) -> (systemImage: String, color: Color) {
-    switch priority.value {
-    case 1:
-      ("exclamationmark.square.fill", .orange)
-    case 2:
-      ("arrow.up.circle.fill", .orange)
-    case 3:
-      ("equal.circle.fill", .yellow)
-    case 4:
-      ("arrow.down.circle.fill", .secondary)
-    default:
-      ("ellipsis.circle", .secondary)
+  @objc private func changed() {
+    if let tag = selectedItem?.representedObject as? String {
+      onChange(tag)
     }
   }
 }

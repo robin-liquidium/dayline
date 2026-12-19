@@ -17,7 +17,6 @@ enum GitHubServiceError: LocalizedError {
 
 /// Fetches and mutates issues for the signed-in GitHub user.
 struct GitHubService: Sendable {
-  private let session: URLSession = .shared
   private let auth: GitHubDeviceAuthService = .shared
 
   func fetchAccountLabel() async throws -> String {
@@ -274,7 +273,7 @@ struct GitHubService: Sendable {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONSerialization.data(withJSONObject: body)
     }
-    let (data, response) = try await session.data(for: request)
+    let (data, response) = try await EphemeralHTTP.shared.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard (200..<300).contains(status) else {
       if status == 401 { throw OAuthError.reauthenticationRequired }

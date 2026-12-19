@@ -10,38 +10,22 @@ let package = Package(
   products: [
     .executable(name: "Dayline", targets: ["Dayline"])
   ],
-  dependencies: [
-    .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.4"),
-    .package(url: "https://github.com/nodes-app/swift-markdown-engine", exact: "0.11.0")
-  ],
   targets: [
     .executableTarget(
       name: "Dayline",
-      dependencies: [
-        .product(name: "Sparkle", package: "Sparkle"),
-        .product(name: "MarkdownEngine", package: "swift-markdown-engine")
-      ],
       path: "Sources/Dayline",
       linkerSettings: [
         .unsafeFlags([
-          "-Xlinker", "-rpath",
-          "-Xlinker", "@executable_path/../Frameworks"
+          "-Xlinker", "-dead_strip"
         ])
       ]
     ),
     .testTarget(
       name: "DaylineTests",
       dependencies: [
-        "Dayline",
-        .product(name: "MarkdownEngine", package: "swift-markdown-engine")
+        "Dayline"
       ],
-      path: "Tests/DaylineTests",
-      linkerSettings: [
-        .unsafeFlags([
-          "-Xlinker", "-rpath",
-          "-Xlinker", "@loader_path/../../.."
-        ])
-      ]
+      path: "Tests/DaylineTests"
     )
   ]
 )

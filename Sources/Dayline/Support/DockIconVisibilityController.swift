@@ -42,9 +42,16 @@ final class DockIconVisibilityController {
     NSApp.setActivationPolicy(openWindows.isEmpty ? .accessory : .regular)
   }
 
-  /// Matches the same window titles the window presenters use to find SwiftUI scenes.
   private static func isDaylineWindow(_ window: NSWindow) -> Bool {
-    if ["Note", "New Note", "New Linear Issue", "New GitHub Issue", "General"].contains(window.title) {
+    if [
+      "Note",
+      "New Note",
+      "New Linear Issue",
+      "New GitHub Issue",
+      "New Apple Reminder",
+      "New Apple Calendar Event",
+      "General",
+    ].contains(window.title) {
       return true
     }
     if window.title.hasSuffix("Settings") {

@@ -1,9 +1,8 @@
 import AppKit
-import Combine
 
-/// Captures menu-window shortcuts without forcing SwiftUI's root view into the text-input focus system.
+/// Captures menu-window shortcuts while the menu popover is visible.
 @MainActor
-final class MenuKeyboardMonitor: ObservableObject {
+final class MenuKeyboardMonitor {
   private var monitor: Any?
   private weak var window: NSWindow?
   private var onKeyPress: ((String) -> Bool)?

@@ -205,14 +205,12 @@ APP_BUNDLE="$STAGING_DIR/$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
-APP_FRAMEWORKS="$APP_CONTENTS/Frameworks"
 APP_BINARY="$APP_MACOS/$APP_NAME"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 
-mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS"
+mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
-/usr/bin/ditto "$BIN_DIR/Sparkle.framework" "$APP_FRAMEWORKS/Sparkle.framework"
 cp "$ICON_SOURCE" "$APP_RESOURCES/$ICON_FILE"
 cp "$WORDMARK_SOURCE" "$APP_RESOURCES/$WORDMARK_FILE"
 
@@ -298,7 +296,6 @@ if [[ "$MODE" == "--debug" || "$MODE" == "debug" ]]; then
   /usr/bin/plutil -insert 'com\.apple\.security\.get-task-allow' -bool YES "$APP_ENTITLEMENTS"
 fi
 
-/usr/bin/codesign --force --options runtime --sign "$DEV_SIGNING_IDENTITY" "$APP_FRAMEWORKS/Sparkle.framework"
 /usr/bin/codesign --force --options runtime --entitlements "$APP_ENTITLEMENTS" --sign "$DEV_SIGNING_IDENTITY" "$APP_BUNDLE"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 

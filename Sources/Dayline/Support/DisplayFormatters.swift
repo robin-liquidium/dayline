@@ -65,7 +65,7 @@ enum DisplayFormatters {
     calendar.timeZone = timeZone
     let dayStyle = formatStyle(date: .abbreviated, time: .omitted, timeZone: timeZone, locale: locale)
     if event.isAllDay {
-      let inclusiveEnd = EventPreviewPopover.inclusiveAllDayEnd(for: event, calendar: calendar)
+      let inclusiveEnd = Self.inclusiveAllDayEnd(for: event, calendar: calendar)
       let startDay = event.startDate.formatted(dayStyle)
       let endDay = inclusiveEnd.formatted(dayStyle)
       return calendar.isDate(event.startDate, inSameDayAs: inclusiveEnd)
@@ -102,24 +102,32 @@ enum DisplayFormatters {
     return "Updated \(relative.localizedString(fromTimeInterval: -elapsed))"
   }
 
+  /// Converts an exclusive all-day end into a display end without preceding the start.
+  static func inclusiveAllDayEnd(for event: CalendarEventItem, calendar: Calendar) -> Date {
+    let candidate = calendar.date(byAdding: .day, value: -1, to: event.endDate) ?? event.endDate
+    return max(event.startDate, candidate)
+  }
+
   /// Formats a Linear `YYYY-MM-DD` due date for compact metadata.
   static func linearDueDate(
     _ rawDate: String,
     locale: Locale = .autoupdatingCurrent
   ) -> String {
-    let utc = TimeZone(secondsFromGMT: 0)!
-    let input = DateFormatter()
-    input.calendar = Calendar(identifier: .gregorian)
-    input.locale = Locale(identifier: "en_US_POSIX")
-    input.timeZone = utc
-    input.dateFormat = "yyyy-MM-dd"
-
-    guard let date = input.date(from: rawDate) else {
+    let parts = rawDate.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 3,
+          let year = Int(parts[0]),
+          let month = Int(parts[1]),
+          let day = Int(parts[2]) else {
       return rawDate
     }
 
+    let utc = TimeZone(secondsFromGMT: 0)!
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = utc
+    guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else {
+      return rawDate
+    }
+
     let style = Date.FormatStyle(
       date: .abbreviated,
       time: .omitted,
