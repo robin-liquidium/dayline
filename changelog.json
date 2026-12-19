@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "0.2.13",
+      "date": "2026-12-19",
+      "new": [],
+      "fixed": [
+        {
+          "title": "Smooth swipe-to-reveal actions",
+          "text": "Swiping left on a Linear issue, Apple Reminder, or note now tracks your fingers smoothly with a soft snap animation, slides the red delete button cleanly from the right edge, and locks onto the horizontal gesture so slightly diagonal swipes do not accidentally scroll the list vertically.",
+          "pr": 108
+        }
+      ]
+    },
+    {
       "version": "0.2.12",
       "date": "2026-12-19",
       "new": [
