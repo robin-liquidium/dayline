@@ -209,6 +209,225 @@ struct AppKitUITests {
     #expect(linearTab.hitTest(tabCenterInSuperview) === linearTab)
   }
 
+  @Test func swipeRevealLocksDiagonalLeftSwipeAndSwallowsVerticalWobbleAndMomentum() {
+    var engine = SwipeRevealGestureEngine(revealWidth: 52)
+    var currentOffset: CGFloat = 0
+
+    // Touch down lets scroll view halt any previous momentum.
+    #expect(
+      engine.handle(
+        deltaX: 0,
+        deltaY: 0,
+        phase: .mayBegin,
+        momentumPhase: [],
+        timestamp: 1.00,
+        hasTargetRow: true,
+        currentRowOffset: currentOffset,
+        hasAnyRevealedRow: false
+      ) == .forwardToScrollView(closeRevealed: false)
+    )
+
+    // Initial tiny touch jitter (< 4.5pt) is swallowed so vertical scroll never twitches.
+    #expect(
+      engine.handle(
+        deltaX: -1.5,
+        deltaY: 2.0,
+        phase: .began,
+        momentumPhase: [],
+        timestamp: 1.01,
+        hasTargetRow: true,
+        currentRowOffset: currentOffset,
+        hasAnyRevealedRow: false
+      ) == .swallow
+    )
+
+    // Diagonal left swipe (more horizontal than 0.72 * vertical) locks to horizontal and tracks live.
+    let lockAction = engine.handle(
+      deltaX: -4.5,
+      deltaY: 4.0,
+      phase: .changed,
+      momentumPhase: [],
+      timestamp: 1.02,
+      hasTargetRow: true,
+      currentRowOffset: currentOffset,
+      hasAnyRevealedRow: false
+    )
+    #expect(engine.axis == .horizontal)
+    #expect(lockAction == .track(offset: 6.0))
+    currentOffset = 6.0
+
+    // Subsequent vertical wobble mid-swipe stays locked to horizontal and never scrolls vertically.
+    let wobbleAction = engine.handle(
+      deltaX: -18.0,
+      deltaY: 30.0,
+      phase: .changed,
+      momentumPhase: [],
+      timestamp: 1.03,
+      hasTargetRow: true,
+      currentRowOffset: currentOffset,
+      hasAnyRevealedRow: false
+    )
+    #expect(wobbleAction == .track(offset: 24.0))
+    currentOffset = 24.0
+
+    // Over-dragging past 52pt applies rubber-band damping instead of jumping unbounded.
+    let overDragAction = engine.handle(
+      deltaX: -50.0,
+      deltaY: 0,
+      phase: .changed,
+      momentumPhase: [],
+      timestamp: 1.04,
+      hasTargetRow: true,
+      currentRowOffset: currentOffset,
+      hasAnyRevealedRow: false
+    )
+    if case .track(let rubberOffset) = overDragAction {
+      #expect(rubberOffset > 52)
+      #expect(rubberOffset <= 66)
+      currentOffset = rubberOffset
+    } else {
+      Issue.record("Expected live .track action on over-drag")
+    }
+
+    // Lifting fingers snaps cleanly to 52pt.
+    #expect(
+      engine.handle(
+        deltaX: 0,
+        deltaY: 0,
+        phase: .ended,
+        momentumPhase: [],
+        timestamp: 1.05,
+        hasTargetRow: true,
+        currentRowOffset: currentOffset,
+        hasAnyRevealedRow: false
+      ) == .finish(targetOffset: 52)
+    )
+
+    // Post-swipe momentum is swallowed so the vertical list stays rock solid.
+    #expect(
+      engine.handle(
+        deltaX: -2.0,
+        deltaY: 14.0,
+        phase: [],
+        momentumPhase: .changed,
+        timestamp: 1.06,
+        hasTargetRow: true,
+        currentRowOffset: 52,
+        hasAnyRevealedRow: true
+      ) == .swallow
+    )
+    #expect(
+      engine.handle(
+        deltaX: 0,
+        deltaY: 0,
+        phase: [],
+        momentumPhase: .ended,
+        timestamp: 1.08,
+        hasTargetRow: true,
+        currentRowOffset: 52,
+        hasAnyRevealedRow: true
+      ) == .swallow
+    )
+  }
+
+  @Test func swipeRevealExpiresFlickVelocityAfterPauseBeforeRelease() {
+    var engine = SwipeRevealGestureEngine(revealWidth: 52)
+
+    // Fast initial nudge of 6pt (< 35% of 52pt).
+    let track = engine.handle(
+      deltaX: -6.0,
+      deltaY: 0,
+      phase: .began,
+      momentumPhase: [],
+      timestamp: 2.00,
+      hasTargetRow: true,
+      currentRowOffset: 0,
+      hasAnyRevealedRow: false
+    )
+    #expect(track == .track(offset: 6.0))
+
+    // User pauses fingers for 200ms without moving before releasing.
+    _ = engine.handle(
+      deltaX: 0,
+      deltaY: 0,
+      phase: .changed,
+      momentumPhase: [],
+      timestamp: 2.20,
+      hasTargetRow: true,
+      currentRowOffset: 6.0,
+      hasAnyRevealedRow: false
+    )
+
+    // Stale flick velocity must expire, falling back to the 35% distance threshold -> snap closed.
+    #expect(
+      engine.handle(
+        deltaX: 0,
+        deltaY: 0,
+        phase: .ended,
+        momentumPhase: [],
+        timestamp: 2.22,
+        hasTargetRow: true,
+        currentRowOffset: 6.0,
+        hasAnyRevealedRow: false
+      ) == .finish(targetOffset: 0)
+    )
+  }
+
+  @Test func swipeRevealVerticalScrollClosesOpenRowAndDiscreteScrollWorks() {
+    var engine = SwipeRevealGestureEngine(revealWidth: 52)
+
+    // Predominantly vertical gesture locks vertical and asks caller to close any revealed row.
+    _ = engine.handle(
+      deltaX: 0,
+      deltaY: -10,
+      phase: .began,
+      momentumPhase: [],
+      timestamp: 3.00,
+      hasTargetRow: true,
+      currentRowOffset: 0,
+      hasAnyRevealedRow: true
+    )
+    #expect(engine.axis == .vertical)
+    #expect(
+      engine.handle(
+        deltaX: -2,
+        deltaY: -12,
+        phase: .changed,
+        momentumPhase: [],
+        timestamp: 3.01,
+        hasTargetRow: true,
+        currentRowOffset: 0,
+        hasAnyRevealedRow: false
+      ) == .forwardToScrollView(closeRevealed: false)
+    )
+
+    // Discrete horizontal scroll (mouse wheel / XCUITest) toggles directly with animation target.
+    #expect(
+      engine.handle(
+        deltaX: -200,
+        deltaY: 0,
+        phase: [],
+        momentumPhase: [],
+        timestamp: 3.02,
+        hasTargetRow: true,
+        currentRowOffset: 0,
+        hasAnyRevealedRow: false
+      ) == .finish(targetOffset: 52)
+    )
+    #expect(
+      engine.handle(
+        deltaX: 200,
+        deltaY: 0,
+        phase: [],
+        momentumPhase: [],
+        timestamp: 3.03,
+        hasTargetRow: true,
+        currentRowOffset: 52,
+        hasAnyRevealedRow: true
+      ) == .finish(targetOffset: 0)
+    )
+  }
+
   private func findView(in root: NSView, identifier: String) -> NSView? {
     if root.accessibilityIdentifier() == identifier {
       return root

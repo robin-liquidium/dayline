@@ -274,6 +274,9 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
 
   private var rowViewsByKey: [String: NSView] = [:]
   private weak var activeHoveredRow: InteractiveRowContainer?
+  private var swipeEngine = SwipeRevealGestureEngine(revealWidth: destructiveRevealWidth)
+  private weak var swipeActiveRow: InteractiveRowContainer?
+  private weak var swipeRevealedRow: InteractiveRowContainer?
   private var activeChildPopover: NSPopover?
   private var activePopoverKey: String?
   private var lastActiveTab: MenuTab?
@@ -319,6 +322,9 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     }
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     scrollView.contentView.postsBoundsChangedNotifications = true
+    scrollView.scrollWheelInterceptor = { [weak self] event in
+      self?.handleScrollWheelForSwipeReveal(event) ?? false
+    }
     scrollMaskContainer.addSubview(scrollView)
     NSLayoutConstraint.activate([
       scrollView.topAnchor.constraint(equalTo: scrollMaskContainer.topAnchor),
@@ -473,8 +479,94 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     }
     closeChildPopover(clearStoreState: false)
     setActiveHoveredRow(nil)
+    resetSwipeState()
     listContainer.clear()
     rowViewsByKey.removeAll()
+  }
+
+  private func resetSwipeState() {
+    swipeEngine.reset()
+    swipeActiveRow = nil
+    swipeRevealedRow = nil
+  }
+
+  private func swipeableRow(at event: NSEvent) -> InteractiveRowContainer? {
+    guard let window = view.window, let contentView = window.contentView else { return nil }
+    let pointInContent = contentView.convert(event.locationInWindow, from: nil)
+    // Ignore events over the pinned tab header overlay so swiping on tabs never triggers a row underneath.
+    let pointInPinned = pinnedTabHeaderContainer.convert(event.locationInWindow, from: nil)
+    if !pinnedTabHeaderContainer.isHidden && pinnedTabHeaderContainer.bounds.contains(pointInPinned) {
+      return nil
+    }
+    var hit = contentView.hitTest(pointInContent)
+    while let current = hit {
+      if let row = current as? InteractiveRowContainer, row.supportsSwipeReveal {
+        return row
+      }
+      if current === scrollView { break }
+      hit = current.superview
+    }
+    return nil
+  }
+
+  private func handleScrollWheelForSwipeReveal(_ event: NSEvent) -> Bool {
+    if event.phase.contains(.mayBegin) || event.phase.contains(.began) {
+      swipeActiveRow = swipeableRow(at: event)
+    } else if event.phase.isEmpty && event.momentumPhase.isEmpty {
+      swipeActiveRow = swipeableRow(at: event)
+    }
+
+    let targetRow = swipeActiveRow
+    let action = swipeEngine.handle(
+      deltaX: event.scrollingDeltaX,
+      deltaY: event.scrollingDeltaY,
+      phase: event.phase,
+      momentumPhase: event.momentumPhase,
+      timestamp: event.timestamp,
+      hasTargetRow: targetRow != nil,
+      currentRowOffset: targetRow?.currentRevealOffset ?? 0,
+      hasAnyRevealedRow: (swipeRevealedRow?.currentRevealOffset ?? 0) > 0
+    )
+
+    switch action {
+    case .forwardToScrollView(let closeRevealed):
+      if closeRevealed, let prev = swipeRevealedRow {
+        prev.setRevealOffset(0, animated: true)
+        swipeRevealedRow = nil
+      }
+      return false
+
+    case .swallow:
+      return true
+
+    case .track(let offset):
+      guard let row = targetRow else { return false }
+      if let prev = swipeRevealedRow, prev !== row {
+        prev.setRevealOffset(0, animated: true)
+        swipeRevealedRow = nil
+      }
+      row.applyInteractiveRevealOffset(offset)
+      return true
+
+    case .finish(let targetOffset):
+      defer {
+        if !event.phase.isEmpty {
+          swipeActiveRow = nil
+        }
+      }
+      guard let row = targetRow else { return false }
+      if let prev = swipeRevealedRow, prev !== row {
+        prev.setRevealOffset(0, animated: true)
+        swipeRevealedRow = nil
+      }
+      row.setRevealOffset(targetOffset, animated: true)
+      if targetOffset > 0 {
+        swipeRevealedRow = row
+      } else if swipeRevealedRow === row {
+        swipeRevealedRow = nil
+      }
+      return true
+    }
   }
 
   func ownsWindow(_ window: NSWindow) -> Bool {
@@ -699,6 +791,7 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     for sub in pinnedTabHeaderContent.subviews {
       sub.removeFromSuperview()
     }
+    resetSwipeState()
     listContainer.clear()
 
     if store.hasConnectionSetupItems {
@@ -2211,9 +2304,19 @@ private class InteractiveRowContainer: NSView {
   let contentHost = PressableContentHost()
   private var revealButton: NSView?
   private var revealOffset: CGFloat = 0
+  private var revealAnimationGeneration: Int = 0
+  private var lastLaidOutBoundsSize: NSSize = .zero
   private var hoverTint: NSColor = NSColor.labelColor.withAlphaComponent(0.06)
   private var baseBackground: NSColor = .clear
   private(set) var isHovered = false
+
+  var supportsSwipeReveal: Bool { revealActionBuilder != nil }
+  var currentRevealOffset: CGFloat {
+    if let presentation = contentHost.layer?.presentation() {
+      return max(0, -presentation.frame.origin.x)
+    }
+    return revealOffset
+  }
 
   func setHovered(_ hovered: Bool) {
     guard isHovered != hovered else { return }
@@ -2261,15 +2364,9 @@ private class InteractiveRowContainer: NSView {
 
   override func layout() {
     super.layout()
-    contentHost.frame = NSRect(x: -revealOffset, y: 0, width: bounds.width, height: bounds.height)
-    if let revealButton {
-      revealButton.frame = NSRect(
-        x: bounds.width - destructiveRevealWidth,
-        y: 0,
-        width: destructiveRevealWidth,
-        height: bounds.height
-      )
-    }
+    guard bounds.size != lastLaidOutBoundsSize else { return }
+    lastLaidOutBoundsSize = bounds.size
+    positionSwipeViews(offset: revealOffset)
   }
 
   func updateRowFill() {
@@ -2282,7 +2379,7 @@ private class InteractiveRowContainer: NSView {
     if let revealButton, revealButton.frame.contains(point) { return }
     if bounds.contains(point) {
       if revealOffset > 0 {
-        setRevealOffset(0)
+        setRevealOffset(0, animated: true)
         return
       }
       onClick?(event.modifierFlags)
@@ -2293,39 +2390,103 @@ private class InteractiveRowContainer: NSView {
     contextMenuProvider?()
   }
 
-  override func scrollWheel(with event: NSEvent) {
-    guard revealActionBuilder != nil else {
-      super.scrollWheel(with: event)
-      return
-    }
-    let dx = event.scrollingDeltaX
-    let dy = event.scrollingDeltaY
-    if abs(dx) > abs(dy) && abs(dx) > 0.5 {
-      // Negative deltaX (scrolling left) reveals trailing destructive button.
-      let target: CGFloat = dx < 0 ? destructiveRevealWidth : 0
-      setRevealOffset(target)
-      return
-    }
-    super.scrollWheel(with: event)
-  }
+  /// Tracks a live two-finger swipe frame-by-frame with zero AutoLayout churn.
+  func applyInteractiveRevealOffset(_ offset: CGFloat) {
+    revealAnimationGeneration += 1
+    contentHost.layer?.removeAllAnimations()
+    revealButton?.layer?.removeAllAnimations()
 
-  private func setRevealOffset(_ offset: CGFloat) {
-    let clamped = min(max(offset, 0), destructiveRevealWidth)
-    guard clamped != revealOffset else { return }
+    let clamped = max(0, offset)
     revealOffset = clamped
 
-    if clamped > 0, revealButton == nil, let builder = revealActionBuilder {
-      let btn = builder()
-      btn.translatesAutoresizingMaskIntoConstraints = true
-      addSubview(btn, positioned: .below, relativeTo: contentHost)
-      revealButton = btn
-    } else if clamped == 0, let btn = revealButton {
+    if clamped > 0 {
+      ensureRevealButtonMounted(initialOffset: clamped)
+    }
+    positionSwipeViews(offset: clamped)
+    if clamped == 0, let btn = revealButton {
       btn.removeFromSuperview()
       revealButton = nil
     }
+  }
 
-    needsLayout = true
-    layoutSubtreeIfNeeded()
+  /// Smoothly snaps the row to `0` (closed) or `destructiveRevealWidth` (open).
+  func setRevealOffset(_ offset: CGFloat, animated: Bool) {
+    let target = min(max(offset, 0), destructiveRevealWidth)
+    let visibleStart = currentRevealOffset
+    revealAnimationGeneration += 1
+    let generation = revealAnimationGeneration
+
+    contentHost.layer?.removeAllAnimations()
+    revealButton?.layer?.removeAllAnimations()
+    positionSwipeViews(offset: visibleStart)
+
+    if target > 0 {
+      ensureRevealButtonMounted(initialOffset: visibleStart)
+    }
+    revealOffset = target
+
+    guard animated && (abs(target - visibleStart) > 0.25 || (target == 0 && revealButton != nil)) else {
+      positionSwipeViews(offset: target)
+      if target == 0, let btn = revealButton {
+        btn.removeFromSuperview()
+        revealButton = nil
+      }
+      return
+    }
+
+    let targetContentFrame = NSRect(x: -target, y: 0, width: bounds.width, height: bounds.height)
+    let targetRevealFrame = revealButtonFrame(for: target)
+    let targetAlpha: CGFloat = target > 0 ? 1 : 0
+
+    NSAnimationContext.runAnimationGroup({ context in
+      context.duration = 0.22
+      context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+      context.allowsImplicitAnimation = true
+      self.contentHost.animator().frame = targetContentFrame
+      if let btn = self.revealButton {
+        btn.animator().frame = targetRevealFrame
+        btn.animator().alphaValue = targetAlpha
+      }
+    }, completionHandler: { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.revealAnimationGeneration == generation else { return }
+        if self.revealOffset == 0, let btn = self.revealButton {
+          btn.removeFromSuperview()
+          self.revealButton = nil
+        }
+      }
+    })
+  }
+
+  private func ensureRevealButtonMounted(initialOffset: CGFloat) {
+    guard revealButton == nil, let builder = revealActionBuilder else { return }
+    let btn = builder()
+    btn.translatesAutoresizingMaskIntoConstraints = true
+    btn.wantsLayer = true
+    btn.frame = revealButtonFrame(for: initialOffset)
+    btn.alphaValue = min(max(initialOffset / destructiveRevealWidth, 0), 1)
+    addSubview(btn, positioned: .below, relativeTo: contentHost)
+    btn.layoutSubtreeIfNeeded()
+    revealButton = btn
+  }
+
+  private func revealButtonFrame(for offset: CGFloat) -> NSRect {
+    let laneX: CGFloat
+    if offset <= destructiveRevealWidth {
+      laneX = bounds.width - offset
+    } else {
+      let extra = offset - destructiveRevealWidth
+      laneX = bounds.width - destructiveRevealWidth - extra * 0.5
+    }
+    return NSRect(x: laneX, y: 0, width: destructiveRevealWidth, height: bounds.height)
+  }
+
+  private func positionSwipeViews(offset: CGFloat) {
+    contentHost.frame = NSRect(x: -offset, y: 0, width: bounds.width, height: bounds.height)
+    if let revealButton {
+      revealButton.frame = revealButtonFrame(for: offset)
+      revealButton.alphaValue = min(max(offset / destructiveRevealWidth, 0), 1)
+    }
   }
 
   override func accessibilityPerformPress() -> Bool {
