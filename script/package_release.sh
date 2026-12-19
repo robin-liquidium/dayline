@@ -500,7 +500,9 @@ BUILD_PRODUCTS="$(swift build -c release -Xswiftc -Osize --show-bin-path)"
 BUILD_BINARY="$BUILD_PRODUCTS/$APP_NAME"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
-create_debug_symbols "$BUILD_PRODUCTS/$APP_NAME.dSYM"
+if [[ "$APP_ONLY" != true ]]; then
+  create_debug_symbols "$BUILD_PRODUCTS/$APP_NAME.dSYM"
+fi
 /usr/bin/strip -x "$APP_BINARY"
 
 write_info_plist

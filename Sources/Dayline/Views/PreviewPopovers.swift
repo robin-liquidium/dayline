@@ -614,6 +614,10 @@ final class IssueMultiValuePickerViewController: NSViewController {
   }
 
   private func rebuildBody() {
+    let savedScrollY = bodyContainer.subviews
+      .compactMap { $0 as? NSScrollView }
+      .first?
+      .contentView.bounds.origin.y ?? 0
     for sub in bodyContainer.subviews { sub.removeFromSuperview() }
 
     if let errorMessage {
@@ -721,6 +725,12 @@ final class IssueMultiValuePickerViewController: NSViewController {
         scroll.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
         scroll.heightAnchor.constraint(equalToConstant: listHeight),
       ])
+      if savedScrollY > 0 {
+        scroll.layoutSubtreeIfNeeded()
+        let maxY = max(0, doc.frame.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(savedScrollY, maxY)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+      }
     }
 
     rootView.layoutSubtreeIfNeeded()

@@ -335,8 +335,11 @@ final class StatusStore {
   var showsCalendarSection: Bool {
     didSet {
       UserDefaults.standard.set(showsCalendarSection, forKey: Self.showsCalendarSectionKey)
+      let now = Date()
+      currentClockDate = now
+      menuBarClockDate = now
       updateMeetingAlert()
-      scheduleMenuBarClockTimer()
+      scheduleMenuBarClockTimer(now: now)
       onMenuBarTitleChanged?()
       notifyObservers()
     }
