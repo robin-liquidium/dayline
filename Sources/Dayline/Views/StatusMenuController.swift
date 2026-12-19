@@ -490,23 +490,30 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     swipeRevealedRow = nil
   }
 
-  private func swipeableRow(at event: NSEvent) -> InteractiveRowContainer? {
-    guard let window = view.window, let contentView = window.contentView else { return nil }
-    let pointInContent = contentView.convert(event.locationInWindow, from: nil)
-    // Ignore events over the pinned tab header overlay so swiping on tabs never triggers a row underneath.
-    let pointInPinned = pinnedTabHeaderContainer.convert(event.locationInWindow, from: nil)
-    if !pinnedTabHeaderContainer.isHidden && pinnedTabHeaderContainer.bounds.contains(pointInPinned) {
-      return nil
+  private func rowContainer(at windowPoint: NSPoint) -> InteractiveRowContainer? {
+    let pointInScroll = scrollMaskContainer.convert(windowPoint, from: nil)
+    guard scrollMaskContainer.bounds.contains(pointInScroll) else { return nil }
+    if !pinnedTabHeaderContainer.isHidden {
+      let pointInPinned = pinnedTabHeaderContainer.convert(windowPoint, from: nil)
+      if pinnedTabHeaderContainer.bounds.contains(pointInPinned) {
+        return nil
+      }
     }
-    var hit = contentView.hitTest(pointInContent)
-    while let current = hit {
-      if let row = current as? InteractiveRowContainer, row.supportsSwipeReveal {
+    for view in rowViewsByKey.values {
+      guard let row = view as? InteractiveRowContainer, row.window != nil else { continue }
+      let pointInRow = row.convert(windowPoint, from: nil)
+      if row.bounds.contains(pointInRow) {
         return row
       }
-      if current === scrollView { break }
-      hit = current.superview
     }
     return nil
+  }
+
+  private func swipeableRow(at event: NSEvent) -> InteractiveRowContainer? {
+    guard let row = rowContainer(at: event.locationInWindow), row.supportsSwipeReveal else {
+      return nil
+    }
+    return row
   }
 
   private func handleScrollWheelForSwipeReveal(_ event: NSEvent) -> Bool {
@@ -865,28 +872,7 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
   }
 
   private func syncHoverToWindowPoint(_ windowPoint: NSPoint) {
-    let pointInScroll = scrollMaskContainer.convert(windowPoint, from: nil)
-    guard scrollMaskContainer.bounds.contains(pointInScroll) else {
-      setActiveHoveredRow(nil)
-      return
-    }
-    if !pinnedTabHeaderContainer.isHidden {
-      let pointInPinned = pinnedTabHeaderContainer.convert(windowPoint, from: nil)
-      if pinnedTabHeaderContainer.bounds.contains(pointInPinned) {
-        setActiveHoveredRow(nil)
-        return
-      }
-    }
-    var hitRow: InteractiveRowContainer?
-    for view in rowViewsByKey.values {
-      guard let row = view as? InteractiveRowContainer, row.window != nil else { continue }
-      let pointInRow = row.convert(windowPoint, from: nil)
-      if row.bounds.contains(pointInRow) {
-        hitRow = row
-        break
-      }
-    }
-    setActiveHoveredRow(hitRow)
+    setActiveHoveredRow(rowContainer(at: windowPoint))
   }
 
   private func updateVisibleListRows() {
@@ -2666,7 +2652,6 @@ private final class LinearIssueRowView: InteractiveRowContainer {
     )
     self.onHoverChanged = onHover
     self.onClick = onClick
-    self.toolTip = issue.url == nil ? "Click to show details. No Linear link is available." : store.issueClickHint
     self.contextMenuProvider = {
       let menu = NSMenu()
       let item = ClosureMenuItem(title: "Cancel Issue", symbol: "xmark.circle") {
@@ -2744,7 +2729,6 @@ private final class GitHubIssueRowView: InteractiveRowContainer {
     super.init(height: workItemRowHeight)
     self.onHoverChanged = onHover
     self.onClick = onClick
-    self.toolTip = issue.url == nil ? "Click to show details. No GitHub link is available." : store.issueClickHint
 
     var pills: [MetadataPillSpec] = [
       MetadataPillSpec(title: issue.reference, symbol: "smallcircle.filled.circle", color: .systemGreen)

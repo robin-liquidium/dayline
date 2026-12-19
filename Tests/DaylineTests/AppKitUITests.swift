@@ -207,6 +207,11 @@ struct AppKitUITests {
     let linearTab = try #require(findView(in: contentView, identifier: "issues.source.linear"))
     let tabCenterInSuperview = NSPoint(x: linearTab.frame.midX, y: linearTab.frame.midY)
     #expect(linearTab.hitTest(tabCenterInSuperview) === linearTab)
+
+    // Linear issue rows should not display hover tooltips (only icon-only buttons have tooltips).
+    let linearRowContent = try #require(findView(in: contentView, identifier: "linear.issue.DAY-112"))
+    #expect(linearRowContent.toolTip == nil)
+    #expect(linearRowContent.superview?.toolTip == nil)
   }
 
   @Test func swipeRevealLocksDiagonalLeftSwipeAndSwallowsVerticalWobbleAndMomentum() {
