@@ -21,7 +21,6 @@ ICON_FILE="DaylineIcon.icns"
 WORDMARK_SOURCE="$ROOT_DIR/Resources/DaylineWordmark.pdf"
 WORDMARK_FILE="DaylineWordmark.pdf"
 ENTITLEMENTS_SOURCE="$ROOT_DIR/Resources/Dayline.entitlements"
-SPARKLE_FRAMEWORK_NAME="Sparkle.framework"
 SPARKLE_PUBLIC_KEY="b7IXyZXo7zqHoVUdwJeOTwxY6gbmJYP/e0NV4i3G/Hk="
 SPARKLE_FEED_URL="https://dayline.robin.build/appcast.xml"
 DMG_ROOT="$DIST_DIR/dmg-root"
@@ -30,6 +29,7 @@ DMG_BACKGROUND="$DIST_DIR/DaylineDMGBackground.png"
 NOTARY_ZIP="$DIST_DIR/$APP_NAME-notary.zip"
 
 INSTALL_APP=false
+APP_ONLY=false
 NOTARIZE=false
 PREPARE_NOTARIZATION=false
 PACKAGE_EXISTING=false
@@ -38,6 +38,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --install)
       INSTALL_APP=true
+      shift
+      ;;
+    --app-only)
+      APP_ONLY=true
       shift
       ;;
     --notarize)
@@ -54,7 +58,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --help|-h)
       cat <<USAGE
-usage: $0 [--install] [--notarize] [--prepare-notarization | --package-existing]
+usage: $0 [--install] [--app-only] [--notarize] [--prepare-notarization | --package-existing]
 
 Builds a release Dayline.app bundle plus GitHub-release-ready artifacts:
   dist/artifacts/Dayline-<version>.dmg
@@ -265,36 +269,6 @@ verify_eventkit_entitlement() {
   fi
 }
 
-# embed_and_sign_sparkle copies Sparkle's framework without flattening its symlinks,
-# removes sandbox-only XPC services, and signs the remaining nested code inside-out.
-embed_and_sign_sparkle() {
-  local build_dir="$1"
-  local source_framework="$build_dir/$SPARKLE_FRAMEWORK_NAME"
-  local destination_framework="$APP_FRAMEWORKS/$SPARKLE_FRAMEWORK_NAME"
-  local framework_version="$destination_framework/Versions/B"
-
-  if [[ ! -d "$source_framework" ]]; then
-    echo "Missing Sparkle framework in SwiftPM build products: $source_framework" >&2
-    exit 2
-  fi
-
-  mkdir -p "$APP_FRAMEWORKS"
-  /usr/bin/ditto "$source_framework" "$destination_framework"
-
-  # Dayline is not sandboxed, so Sparkle documents these XPC services as optional.
-  # Keeping only the in-process downloader and installer reduces nested signing surface.
-  /bin/rm -rf "$framework_version/XPCServices"
-  /bin/rm -rf "$destination_framework/XPCServices"
-
-  sign_path "$framework_version/Autoupdate"
-  sign_path "$framework_version/Updater.app"
-  sign_path "$destination_framework"
-
-  /usr/bin/codesign --verify --strict --verbose=2 "$framework_version/Autoupdate"
-  /usr/bin/codesign --verify --strict --verbose=2 "$framework_version/Updater.app"
-  /usr/bin/codesign --verify --strict --verbose=2 "$destination_framework"
-}
-
 # create_dmg builds the minimal app-to-Applications drag-install image used for releases.
 create_dmg() {
   local create_dmg_bin
@@ -476,6 +450,11 @@ if [[ "$NOTARIZE" == true || "$PREPARE_NOTARIZATION" == true ]]; then
   fi
 fi
 
+if [[ "$APP_ONLY" == true ]] && [[ "$NOTARIZE" == true || "$PREPARE_NOTARIZATION" == true || "$PACKAGE_EXISTING" == true ]]; then
+  echo "--app-only cannot be combined with --notarize, --prepare-notarization, or --package-existing." >&2
+  exit 2
+fi
+
 if [[ "$PACKAGE_EXISTING" == true ]]; then
   if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "Missing preserved app bundle: $APP_BUNDLE" >&2
@@ -508,20 +487,27 @@ SUMMARY
   exit 0
 fi
 
-rm -rf "$RELEASE_DIR" "$ARTIFACT_DIR"
-mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_FRAMEWORKS" "$ARTIFACT_DIR"
+if [[ "$APP_ONLY" == true ]]; then
+  rm -rf "$RELEASE_DIR"
+  mkdir -p "$APP_MACOS" "$APP_RESOURCES"
+else
+  rm -rf "$RELEASE_DIR" "$ARTIFACT_DIR"
+  mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$ARTIFACT_DIR"
+fi
 
-swift build -c release
-BUILD_PRODUCTS="$(swift build -c release --show-bin-path)"
+swift build -c release -Xswiftc -Osize
+BUILD_PRODUCTS="$(swift build -c release -Xswiftc -Osize --show-bin-path)"
 BUILD_BINARY="$BUILD_PRODUCTS/$APP_NAME"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
-create_debug_symbols "$BUILD_PRODUCTS/$APP_NAME.dSYM"
+if [[ "$APP_ONLY" != true ]]; then
+  create_debug_symbols "$BUILD_PRODUCTS/$APP_NAME.dSYM"
+fi
+/usr/bin/strip -x "$APP_BINARY"
 
 write_info_plist
 copy_app_icon
 copy_wordmark
-embed_and_sign_sparkle "$BUILD_PRODUCTS"
 sign_app_bundle
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 verify_eventkit_entitlement
@@ -531,6 +517,17 @@ if [[ "$PREPARE_NOTARIZATION" == true ]]; then
   create_app_zip "$NOTARY_ZIP"
   echo "Prepared signed app for asynchronous notarization: $NOTARY_ZIP"
   echo "Preserved matching debug symbols: $SYMBOLS_PATH"
+  exit 0
+fi
+
+if [[ "$APP_ONLY" == true ]]; then
+  if [[ "$INSTALL_APP" == true ]]; then
+    install_app
+  fi
+  cat <<SUMMARY
+Built $APP_BUNDLE
+Signed with: $SIGNING_IDENTITY
+SUMMARY
   exit 0
 fi
 

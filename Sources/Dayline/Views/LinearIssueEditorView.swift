@@ -1,470 +1,621 @@
-import SwiftUI
+import AppKit
+import Foundation
 
-/// Stock SwiftUI window for creating a Linear issue through the API.
-struct LinearIssueEditorView: View {
-  @Environment(StatusStore.self) private var store
-  @Environment(\.dismiss) private var dismiss
+/// Pure AppKit window controller for creating a Linear issue through the API.
+@MainActor
+final class LinearIssueEditorWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate {
+  private let store: StatusStore
+  private let onClose: () -> Void
 
-  @StateObject private var draft = LinearIssueDraft()
-  @State private var isDueDatePickerPresented = false
+  private var issue = LinearIssueCreateDraft()
+  private var teams: [LinearTeamOption] = []
+  private var assignees: [LinearUserOption] = []
+  private var projects: [LinearProjectOption] = []
+  private var cycles: [LinearCycleOption] = []
+  private var labels: [LinearLabelOption] = []
+  private var milestones: [LinearMilestoneOption] = []
+  private var isCreating = false
+  private var isLoadingOptions = false
+  private var hasLoadedOptions = false
+  private var storeObserverToken: UUID?
 
-  var body: some View {
-    VStack(spacing: 0) {
-      Form {
-        Section {
-          TextField("Title", text: $draft.issue.title, prompt: Text("Issue title"))
-            .accessibilityIdentifier("linearEditor.title")
+  private let titleField = NSTextField()
+  private let teamPopup = NSPopUpButton()
+  private let statusPopup = ColoredPopUpButton()
+  private let priorityPopup = ColoredPopUpButton()
+  private let assigneePopup = NSPopUpButton()
+  private let dueDateHost = NSView()
+  private let descriptionView = NSTextView()
+  private let estimatePopup = NSPopUpButton()
+  private let projectPopup = NSPopUpButton()
+  private let milestonePopup = NSPopUpButton()
+  private let cyclePopup = NSPopUpButton()
+  private let labelPopup = ColoredPopUpButton()
+  private let parentField = NSTextField()
+  private let errorLabel = AppKitUI.label("", font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lineLimit: 2)
+  private let loadingSpinner = NSProgressIndicator()
+  private let createMoreToggle: ClosureToggle
+  private let cancelButton: ClosureButton
+  private let createButton: ClosureButton
 
-          Picker("Team", selection: $draft.issue.team) {
-            Text("Select team").tag("")
-            ForEach(draft.teams) { team in
-              Text(defaultAnnotatedLabel(team.label, isDefault: team.id == store.linearIssueCreateDefaultTeamID))
-                .tag(team.id)
-            }
-          }
-          .accessibilityIdentifier("linearEditor.team")
+  init(store: StatusStore, onClose: @escaping () -> Void) {
+    self.store = store
+    self.onClose = onClose
+    self.createMoreToggle = ClosureToggle(title: "Create more", style: .switch, isOn: store.issueCreateMoreEnabled, onToggle: { _ in })
+    self.cancelButton = ClosureButton(title: "Cancel", onPress: {})
+    self.createButton = ClosureButton(title: "Create", onPress: {})
 
-          LabeledContent("Status") {
-            ColoredMenuPicker(
-              selection: $draft.issue.state,
-              items: statusOptions.map { state in
-                ColoredMenuPickerItem(
-                  tag: state.id,
-                  title: defaultAnnotatedLabel(
-                    state.name,
-                    isDefault: state.id == store.linearIssueCreateDefaultStateID
-                      && draft.issue.team == store.linearIssueCreateDefaultTeamID
-                  ),
-                  symbolName: statusIcon(for: state),
-                  color: statusColor(for: state)
-                )
-              },
-              isEnabled: !statusOptions.isEmpty
-            )
-          }
-          .accessibilityIdentifier("linearEditor.status")
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 600, height: 740),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false
+    )
+    window.title = "New Linear Issue"
+    window.identifier = NSUserInterfaceItemIdentifier("linearIssueCreator")
+    window.minSize = NSSize(width: 560, height: 600)
+    window.isReleasedWhenClosed = false
+    super.init(window: window)
+    window.delegate = self
 
-          LabeledContent("Priority") {
-            ColoredMenuPicker(
-              selection: priorityTagBinding,
-              items: LinearPriorityOption.allCases.map { priority in
-                ColoredMenuPickerItem(
-                  tag: String(priority.value),
-                  title: defaultAnnotatedLabel(
-                    priority.label,
-                    isDefault: priority.value == store.linearIssueCreateDefaultPriority
-                  ),
-                  symbolName: priorityStyle(for: priority).systemImage,
-                  color: priorityStyle(for: priority).color
-                )
-              }
-            )
-          }
-          .accessibilityIdentifier("linearEditor.priority")
-
-          Picker("Assignee", selection: $draft.issue.assignee) {
-            Text("Me (self)").tag("self")
-            Text("No assignee").tag("")
-            ForEach(draft.assignees) { assignee in
-              Text(assignee.label).tag(assignee.id)
-            }
-          }
-          .accessibilityIdentifier("linearEditor.assignee")
-
-          LabeledContent("Due") {
-            dueDateControls
-          }
-        } header: {
-          Label("Issue", systemImage: "square.and.pencil")
-        }
-
-        Section {
-          TextEditor(text: $draft.issue.description)
-            .font(.body)
-            .frame(minHeight: 110)
-            .scrollContentBackground(.hidden)
-            .accessibilityIdentifier("linearEditor.description")
-        } header: {
-          Label("Description", systemImage: "text.alignleft")
-        }
-
-        Section {
-          Picker("Estimate", selection: estimateBinding) {
-            Text("None").tag(-1)
-            ForEach(estimateOptions) { option in
-              Text(option.label).tag(option.value)
-            }
-          }
-          .disabled(estimateOptions.isEmpty)
-          .accessibilityIdentifier("linearEditor.estimate")
-
-          Picker("Project", selection: $draft.issue.project) {
-            Text("None").tag("")
-            ForEach(projectOptions) { project in
-              Text(defaultAnnotatedLabel(
-                project.label,
-                isDefault: project.id == store.linearIssueCreateDefaultProjectID
-              ))
-              .tag(project.id)
-            }
-          }
-          .accessibilityIdentifier("linearEditor.project")
-
-          Picker("Milestone", selection: $draft.issue.milestone) {
-            Text("None").tag("")
-            ForEach(draft.milestones) { milestone in
-              Text(milestone.label).tag(milestone.id)
-            }
-          }
-          .disabled(draft.issue.project.isEmpty)
-          .accessibilityIdentifier("linearEditor.milestone")
-
-          Picker("Cycle", selection: $draft.issue.cycle) {
-            Text("None").tag("")
-            ForEach(draft.cycles) { cycle in
-              Text(cycle.label).tag(cycle.id)
-            }
-          }
-          .accessibilityIdentifier("linearEditor.cycle")
-
-          LabeledContent("Label") {
-            ColoredMenuPicker(
-              selection: $draft.issue.label,
-              items: [ColoredMenuPickerItem(tag: "", title: "None", symbolName: nil, color: .secondary)]
-                + draft.labels.map { label in
-                  ColoredMenuPickerItem(
-                    tag: label.id,
-                    title: defaultAnnotatedLabel(
-                      label.label,
-                      isDefault: label.id == store.linearIssueCreateDefaultLabelID
-                    ),
-                    symbolName: "circle.fill",
-                    color: Color(linearHex: label.color)
-                  )
-                }
-            )
-          }
-          .accessibilityIdentifier("linearEditor.labels")
-
-          TextField("Parent", text: $draft.issue.parent, prompt: Text("TEAM-123"))
-            .accessibilityIdentifier("linearEditor.parent")
-        } header: {
-          Label("Advanced", systemImage: "slider.horizontal.3")
-        }
-        .accessibilityIdentifier("linearEditor.advanced")
-      }
-      .formStyle(.grouped)
-
-      if let errorMessage = draft.errorMessage {
-        Text(errorMessage)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 20)
-          .padding(.bottom, 6)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .accessibilityIdentifier("linearEditor.error")
-      }
-
-      Divider()
-
-      HStack {
-        Toggle("Create more", isOn: createMoreBinding)
-          .toggleStyle(.checkbox)
-          .help("Keep this window open and start a fresh issue after creating")
-          .accessibilityIdentifier("linearEditor.createMore")
-
-        if draft.isLoadingOptions {
-          ProgressView()
-            .controlSize(.small)
-            .accessibilityIdentifier("linearEditor.loading")
-        }
-
-        Spacer()
-
-        Button("Cancel") {
-          dismiss()
-        }
-        .keyboardShortcut(.cancelAction)
-        .accessibilityIdentifier("linearEditor.cancel")
-
-        Button(saveButtonTitle) {
-          Task { await createIssue() }
-        }
-        .keyboardShortcut(.defaultAction)
-        .disabled(!canCreate)
-        .accessibilityIdentifier("linearEditor.create")
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 14)
+    statusPopup.onSelectionChange = { [weak self] tag in
+      self?.issue.state = tag
     }
-    .frame(minWidth: 560, idealWidth: 600, minHeight: 640, idealHeight: 780)
-    .task {
-      await loadOptionsIfNeeded()
+    priorityPopup.onSelectionChange = { [weak self] raw in
+      let value = Int(raw) ?? -1
+      self?.issue.priority = value == -1 ? nil : value
     }
-    .onChange(of: store.linearIssueCreationRequestID) { _, _ in
-      resetDraft()
+    labelPopup.onSelectionChange = { [weak self] tag in
+      self?.issue.label = tag
     }
-    .onChange(of: draft.issue.team) { _, _ in
-      pruneStateSelection()
-      pruneProjectSelection()
-      pruneEstimateSelection()
-      Task { await loadTeamExtras() }
+    createMoreToggle.onToggle = { [weak self] on in
+      self?.store.setIssueCreateMoreEnabled(on)
     }
-    .onChange(of: draft.issue.project) { _, _ in
-      Task { await loadMilestones() }
+    cancelButton.onPress = { [weak self] in self?.close() }
+    createButton.onPress = { [weak self] in
+      guard let self else { return }
+      Task { await self.createIssue() }
+    }
+
+    buildUI()
+    syncAllPickers()
+    rebuildDueDateControl(openImmediately: false)
+    updateControls()
+
+    storeObserverToken = store.addObserver { [weak self] in
+      self?.createMoreToggle.state = (self?.store.issueCreateMoreEnabled == true) ? .on : .off
+    }
+
+    Task { await loadOptionsIfNeeded() }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  deinit {
+    if let token = storeObserverToken {
+      let s = store
+      Task { @MainActor in s.removeObserver(token) }
     }
   }
 
-  /// Due date controls for the due row.
-  @ViewBuilder
-  private var dueDateControls: some View {
-    if draft.issue.dueDate != nil {
-      CalendarDatePickerField(
-        selection: dueDateBinding,
-        isPresented: $isDueDatePickerPresented,
-        fieldIdentifier: "linearEditor.dueDate",
-        calendarIdentifier: "linearEditor.dueDate.calendar",
-        removeIdentifier: "linearEditor.dueDate.remove",
-        removeHelp: "Remove due date"
-      ) {
-          draft.issue.dueDate = nil
-      }
-    } else {
-      Button {
-        draft.issue.dueDate = Calendar.autoupdatingCurrent.startOfDay(for: Date())
-        isDueDatePickerPresented = true
-      } label: {
-        Label("Add due date", systemImage: "calendar")
-      }
-      .accessibilityIdentifier("linearEditor.dueDate.add")
+  func resetDraft() {
+    issue = LinearIssueCreateDraft()
+    titleField.stringValue = ""
+    descriptionView.string = ""
+    parentField.stringValue = ""
+    errorLabel.isHidden = true
+    applyCoreDefaults()
+    syncAllPickers()
+    rebuildDueDateControl(openImmediately: false)
+    updateControls()
+    Task {
+      await loadTeamExtras()
+      applyOptionDefaults()
+      await loadMilestones()
+      syncAllPickers()
+      updateControls()
     }
   }
 
-  /// Title for the primary create action.
-  private var saveButtonTitle: String {
-    draft.isCreating ? "Creating..." : "Create"
+  private func buildUI() {
+    guard let contentView = window?.contentView else { return }
+
+    titleField.placeholderString = "Issue title"
+    titleField.delegate = self
+    titleField.setAccessibilityIdentifier("linearEditor.title")
+    titleField.translatesAutoresizingMaskIntoConstraints = false
+    titleField.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+
+    teamPopup.target = self
+    teamPopup.action = #selector(teamSelected)
+    teamPopup.setAccessibilityIdentifier("linearEditor.team")
+    teamPopup.translatesAutoresizingMaskIntoConstraints = false
+
+    statusPopup.setAccessibilityIdentifier("linearEditor.status")
+    priorityPopup.setAccessibilityIdentifier("linearEditor.priority")
+
+    assigneePopup.target = self
+    assigneePopup.action = #selector(assigneeSelected)
+    assigneePopup.setAccessibilityIdentifier("linearEditor.assignee")
+    assigneePopup.translatesAutoresizingMaskIntoConstraints = false
+
+    dueDateHost.translatesAutoresizingMaskIntoConstraints = false
+
+    let coreSection = GroupedFormSectionView(title: "Issue", systemImage: "square.and.pencil")
+    coreSection.addLabeledRow("Title", control: titleField)
+    coreSection.addLabeledRow("Team", control: teamPopup)
+    coreSection.addLabeledRow("Status", control: statusPopup)
+    coreSection.addLabeledRow("Priority", control: priorityPopup)
+    coreSection.addLabeledRow("Assignee", control: assigneePopup)
+    coreSection.addLabeledRow("Due", control: dueDateHost)
+
+    descriptionView.font = .systemFont(ofSize: 13)
+    descriptionView.isRichText = false
+    descriptionView.allowsUndo = true
+    descriptionView.drawsBackground = false
+    descriptionView.delegate = self
+    descriptionView.isVerticallyResizable = true
+    descriptionView.isHorizontallyResizable = false
+    descriptionView.autoresizingMask = [.width]
+    descriptionView.setAccessibilityIdentifier("linearEditor.description")
+
+    let descScroll = NSScrollView()
+    descScroll.hasVerticalScroller = true
+    descScroll.hasHorizontalScroller = false
+    descScroll.autohidesScrollers = true
+    descScroll.drawsBackground = false
+    descScroll.borderType = .noBorder
+    descScroll.documentView = descriptionView
+    descScroll.translatesAutoresizingMaskIntoConstraints = false
+    descScroll.heightAnchor.constraint(equalToConstant: 110).isActive = true
+
+    let descSection = GroupedFormSectionView(title: "Description", systemImage: "text.alignleft")
+    descSection.addRow(descScroll)
+
+    estimatePopup.target = self
+    estimatePopup.action = #selector(estimateSelected)
+    estimatePopup.setAccessibilityIdentifier("linearEditor.estimate")
+    estimatePopup.translatesAutoresizingMaskIntoConstraints = false
+
+    projectPopup.target = self
+    projectPopup.action = #selector(projectSelected)
+    projectPopup.setAccessibilityIdentifier("linearEditor.project")
+    projectPopup.translatesAutoresizingMaskIntoConstraints = false
+
+    milestonePopup.target = self
+    milestonePopup.action = #selector(milestoneSelected)
+    milestonePopup.setAccessibilityIdentifier("linearEditor.milestone")
+    milestonePopup.translatesAutoresizingMaskIntoConstraints = false
+
+    cyclePopup.target = self
+    cyclePopup.action = #selector(cycleSelected)
+    cyclePopup.setAccessibilityIdentifier("linearEditor.cycle")
+    cyclePopup.translatesAutoresizingMaskIntoConstraints = false
+
+    labelPopup.setAccessibilityIdentifier("linearEditor.labels")
+
+    parentField.placeholderString = "TEAM-123"
+    parentField.delegate = self
+    parentField.setAccessibilityIdentifier("linearEditor.parent")
+    parentField.translatesAutoresizingMaskIntoConstraints = false
+    parentField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+
+    let advancedSection = GroupedFormSectionView(title: "Advanced", systemImage: "slider.horizontal.3")
+    advancedSection.setAccessibilityIdentifier("linearEditor.advanced")
+    advancedSection.addLabeledRow("Estimate", control: estimatePopup)
+    advancedSection.addLabeledRow("Project", control: projectPopup)
+    advancedSection.addLabeledRow("Milestone", control: milestonePopup)
+    advancedSection.addLabeledRow("Cycle", control: cyclePopup)
+    advancedSection.addLabeledRow("Label", control: labelPopup)
+    advancedSection.addLabeledRow("Parent", control: parentField)
+
+    let formStack = NSStackView(views: [coreSection, descSection, advancedSection])
+    formStack.orientation = .vertical
+    formStack.alignment = .leading
+    formStack.spacing = 16
+    formStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let scroll = NSScrollView()
+    scroll.drawsBackground = false
+    scroll.borderType = .noBorder
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+
+    let doc = FlippedView()
+    doc.translatesAutoresizingMaskIntoConstraints = false
+    doc.addSubview(formStack)
+    NSLayoutConstraint.activate([
+      formStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 16),
+      formStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 20),
+      formStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -20),
+      formStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -16),
+      coreSection.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+      descSection.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+      advancedSection.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+    ])
+    scroll.documentView = doc
+
+    errorLabel.setAccessibilityIdentifier("linearEditor.error")
+    errorLabel.isHidden = true
+
+    let sep = AppKitUI.separator()
+
+    createMoreToggle.toolTip = "Keep this window open and start a fresh issue after creating"
+    createMoreToggle.setAccessibilityIdentifier("linearEditor.createMore")
+
+    loadingSpinner.style = .spinning
+    loadingSpinner.controlSize = .small
+    loadingSpinner.isDisplayedWhenStopped = false
+    loadingSpinner.setAccessibilityIdentifier("linearEditor.loading")
+    loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+
+    cancelButton.keyEquivalent = "\u{1b}"
+    cancelButton.setAccessibilityIdentifier("linearEditor.cancel")
+
+    createButton.keyEquivalent = "\r"
+    createButton.setAccessibilityIdentifier("linearEditor.create")
+
+    let spacer = NSView()
+    spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    let footer = NSStackView(views: [createMoreToggle, loadingSpinner, spacer, cancelButton, createButton])
+    footer.orientation = .horizontal
+    footer.alignment = .centerY
+    footer.spacing = 8
+    footer.translatesAutoresizingMaskIntoConstraints = false
+
+    contentView.addSubview(scroll)
+    contentView.addSubview(errorLabel)
+    contentView.addSubview(sep)
+    contentView.addSubview(footer)
+
+    NSLayoutConstraint.activate([
+      scroll.topAnchor.constraint(equalTo: contentView.topAnchor),
+      scroll.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      scroll.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4),
+      doc.widthAnchor.constraint(equalTo: scroll.widthAnchor),
+
+      errorLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+      errorLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+      errorLabel.bottomAnchor.constraint(equalTo: sep.topAnchor, constant: -6),
+
+      sep.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      sep.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      sep.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -12),
+
+      footer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+      footer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+      footer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
+    ])
   }
 
-  /// Whether the current draft can create a Linear issue.
-  private var canCreate: Bool {
-    !draft.isCreating
-      && !draft.issue.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && !draft.issue.team.isEmpty
+  private var selectedTeam: LinearTeamOption? {
+    teams.first { $0.id == issue.team }
   }
 
-  /// Workflow states for the selected team.
   private var statusOptions: [LinearWorkflowState] {
     selectedTeam?.states ?? []
   }
 
-  /// Selected Linear team option.
-  private var selectedTeam: LinearTeamOption? {
-    draft.teams.first { $0.id == draft.issue.team }
-  }
-
-  /// Projects available for the selected team.
   private var projectOptions: [LinearProjectOption] {
-    draft.projects.filter { $0.teamIDs.isEmpty || $0.teamIDs.contains(draft.issue.team) }
+    projects.filter { $0.teamIDs.isEmpty || $0.teamIDs.contains(issue.team) }
   }
 
-  /// Estimate options for the selected team's estimation scale.
   private var estimateOptions: [LinearEstimateOption] {
     selectedTeam?.estimateOptions ?? []
   }
 
-  /// Creates the issue, then closes or resets the window when Linear accepts it.
-  private func createIssue() async {
-    guard canCreate else {
-      return
-    }
-
-    draft.isCreating = true
-    draft.errorMessage = nil
-
-    do {
-      try await store.createLinearIssue(draft: draft.issue)
-      if store.issueCreateMoreEnabled {
-        resetDraft()
-      } else {
-        dismiss()
-      }
-    } catch {
-      draft.errorMessage = error.localizedDescription.compactLine(limit: 160)
-    }
-
-    draft.isCreating = false
+  private func defaultAnnotatedLabel(_ label: String, isDefault: Bool) -> String {
+    isDefault ? "\(label) (Default)" : label
   }
 
-  /// Clears the form back to the configured defaults for a fresh issue.
-  private func resetDraft() {
-    draft.issue = LinearIssueCreateDraft()
-    draft.errorMessage = nil
-    applyCoreDefaults()
+  private func syncAllPickers() {
+    teamPopup.removeAllItems()
+    let selTeam = NSMenuItem(title: "Select team", action: nil, keyEquivalent: "")
+    selTeam.representedObject = ""
+    teamPopup.menu?.addItem(selTeam)
+    for team in teams {
+      let item = NSMenuItem(title: defaultAnnotatedLabel(team.label, isDefault: team.id == store.linearIssueCreateDefaultTeamID), action: nil, keyEquivalent: "")
+      item.representedObject = team.id
+      teamPopup.menu?.addItem(item)
+    }
+    if let idx = teamPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == issue.team }) {
+      teamPopup.selectItem(at: idx)
+    }
+
+    let statusItems = statusOptions.map { state -> ColoredMenuPickerItem in
+      let style = AppKitUI.linearStatusStyle(for: state)
+      let isDefault = state.id == store.linearIssueCreateDefaultStateID && issue.team == store.linearIssueCreateDefaultTeamID
+      return ColoredMenuPickerItem(
+        tag: state.id,
+        title: defaultAnnotatedLabel(state.name, isDefault: isDefault),
+        symbolName: style.symbol,
+        color: style.color
+      )
+    }
+    statusPopup.configure(items: statusItems, selectedTag: issue.state)
+    statusPopup.isEnabled = !statusItems.isEmpty
+
+    let prioItems = LinearPriorityOption.allCases.map { p -> ColoredMenuPickerItem in
+      let style = AppKitUI.linearPriorityStyle(for: p.value)
+      return ColoredMenuPickerItem(
+        tag: String(p.value),
+        title: defaultAnnotatedLabel(p.label, isDefault: p.value == store.linearIssueCreateDefaultPriority),
+        symbolName: style.symbol,
+        color: style.color
+      )
+    }
+    priorityPopup.configure(items: prioItems, selectedTag: String(issue.priority ?? 0))
+
+    assigneePopup.removeAllItems()
+    let me = NSMenuItem(title: "Me (self)", action: nil, keyEquivalent: "")
+    me.representedObject = "self"
+    assigneePopup.menu?.addItem(me)
+    let none = NSMenuItem(title: "No assignee", action: nil, keyEquivalent: "")
+    none.representedObject = ""
+    assigneePopup.menu?.addItem(none)
+    for user in assignees {
+      let item = NSMenuItem(title: user.label, action: nil, keyEquivalent: "")
+      item.representedObject = user.id
+      assigneePopup.menu?.addItem(item)
+    }
+    if let idx = assigneePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == issue.assignee }) {
+      assigneePopup.selectItem(at: idx)
+    }
+
+    estimatePopup.removeAllItems()
+    let noEst = NSMenuItem(title: "None", action: nil, keyEquivalent: "")
+    noEst.representedObject = -1
+    estimatePopup.menu?.addItem(noEst)
+    for opt in estimateOptions {
+      let item = NSMenuItem(title: opt.label, action: nil, keyEquivalent: "")
+      item.representedObject = opt.value
+      estimatePopup.menu?.addItem(item)
+    }
+    let currentEst = issue.estimate ?? -1
+    if let idx = estimatePopup.itemArray.firstIndex(where: { ($0.representedObject as? Int) == currentEst }) {
+      estimatePopup.selectItem(at: idx)
+    }
+    estimatePopup.isEnabled = !estimateOptions.isEmpty
+
+    projectPopup.removeAllItems()
+    let noProj = NSMenuItem(title: "None", action: nil, keyEquivalent: "")
+    noProj.representedObject = ""
+    projectPopup.menu?.addItem(noProj)
+    for proj in projectOptions {
+      let item = NSMenuItem(title: defaultAnnotatedLabel(proj.label, isDefault: proj.id == store.linearIssueCreateDefaultProjectID), action: nil, keyEquivalent: "")
+      item.representedObject = proj.id
+      projectPopup.menu?.addItem(item)
+    }
+    if let idx = projectPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == issue.project }) {
+      projectPopup.selectItem(at: idx)
+    }
+
+    milestonePopup.removeAllItems()
+    let noMile = NSMenuItem(title: "None", action: nil, keyEquivalent: "")
+    noMile.representedObject = ""
+    milestonePopup.menu?.addItem(noMile)
+    for ms in milestones {
+      let item = NSMenuItem(title: ms.label, action: nil, keyEquivalent: "")
+      item.representedObject = ms.id
+      milestonePopup.menu?.addItem(item)
+    }
+    if let idx = milestonePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == issue.milestone }) {
+      milestonePopup.selectItem(at: idx)
+    }
+    milestonePopup.isEnabled = !issue.project.isEmpty
+
+    cyclePopup.removeAllItems()
+    let noCycle = NSMenuItem(title: "None", action: nil, keyEquivalent: "")
+    noCycle.representedObject = ""
+    cyclePopup.menu?.addItem(noCycle)
+    for cyc in cycles {
+      let item = NSMenuItem(title: cyc.label, action: nil, keyEquivalent: "")
+      item.representedObject = cyc.id
+      cyclePopup.menu?.addItem(item)
+    }
+    if let idx = cyclePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == issue.cycle }) {
+      cyclePopup.selectItem(at: idx)
+    }
+
+    let labelItems = [ColoredMenuPickerItem(tag: "", title: "None", symbolName: nil, color: .secondaryLabelColor)]
+      + labels.map { l in
+        ColoredMenuPickerItem(
+          tag: l.id,
+          title: defaultAnnotatedLabel(l.label, isDefault: l.id == store.linearIssueCreateDefaultLabelID),
+          symbolName: "circle.fill",
+          color: NSColor(linearHex: l.color)
+        )
+      }
+    labelPopup.configure(items: labelItems, selectedTag: issue.label)
+  }
+
+  private func rebuildDueDateControl(openImmediately: Bool) {
+    for sub in dueDateHost.subviews { sub.removeFromSuperview() }
+    if let dueDate = issue.dueDate {
+      let control = CalendarDatePickerFieldControl(
+        date: dueDate,
+        fieldIdentifier: "linearEditor.dueDate",
+        calendarIdentifier: "linearEditor.dueDate.calendar",
+        removeIdentifier: "linearEditor.dueDate.remove",
+        removeHelp: "Remove due date",
+        onDateChange: { [weak self] picked in
+          self?.issue.dueDate = picked
+        },
+        onRemove: { [weak self] in
+          self?.issue.dueDate = nil
+          self?.rebuildDueDateControl(openImmediately: false)
+        }
+      )
+      dueDateHost.addSubview(control)
+      NSLayoutConstraint.activate([
+        control.topAnchor.constraint(equalTo: dueDateHost.topAnchor),
+        control.bottomAnchor.constraint(equalTo: dueDateHost.bottomAnchor),
+        control.leadingAnchor.constraint(equalTo: dueDateHost.leadingAnchor),
+        control.trailingAnchor.constraint(equalTo: dueDateHost.trailingAnchor),
+      ])
+      if openImmediately {
+        DispatchQueue.main.async { control.presentCalendarPopover() }
+      }
+    } else {
+      let addBtn = ClosureButton(
+        image: AppKitUI.symbolImage("calendar", pointSize: 12) ?? NSImage(),
+        title: "Add due date"
+      ) { [weak self] in
+        self?.issue.dueDate = Calendar.autoupdatingCurrent.startOfDay(for: Date())
+        self?.rebuildDueDateControl(openImmediately: true)
+      }
+      addBtn.setAccessibilityIdentifier("linearEditor.dueDate.add")
+      dueDateHost.addSubview(addBtn)
+      NSLayoutConstraint.activate([
+        addBtn.topAnchor.constraint(equalTo: dueDateHost.topAnchor),
+        addBtn.bottomAnchor.constraint(equalTo: dueDateHost.bottomAnchor),
+        addBtn.leadingAnchor.constraint(equalTo: dueDateHost.leadingAnchor),
+        addBtn.trailingAnchor.constraint(equalTo: dueDateHost.trailingAnchor),
+      ])
+    }
+  }
+
+  @objc private func teamSelected() {
+    issue.team = teamPopup.selectedItem?.representedObject as? String ?? ""
+    if !statusOptions.contains(where: { $0.id == issue.state }) {
+      issue.state = defaultState(for: selectedTeam)?.id ?? ""
+    }
+    if !issue.project.isEmpty, !projectOptions.contains(where: { $0.id == issue.project }) {
+      issue.project = ""
+    }
+    if let est = issue.estimate, !estimateOptions.contains(where: { $0.value == est }) {
+      issue.estimate = nil
+    }
+    syncAllPickers()
+    updateControls()
     Task {
       await loadTeamExtras()
+      syncAllPickers()
+    }
+  }
+
+  @objc private func assigneeSelected() {
+    issue.assignee = assigneePopup.selectedItem?.representedObject as? String ?? ""
+  }
+
+  @objc private func estimateSelected() {
+    let val = estimatePopup.selectedItem?.representedObject as? Int ?? -1
+    issue.estimate = val == -1 ? nil : val
+  }
+
+  @objc private func projectSelected() {
+    issue.project = projectPopup.selectedItem?.representedObject as? String ?? ""
+    syncAllPickers()
+    Task {
       await loadMilestones()
-      applyOptionDefaults()
+      syncAllPickers()
     }
   }
 
-  /// Binding for the create-more toggle.
-  private var createMoreBinding: Binding<Bool> {
-    Binding(
-      get: { store.issueCreateMoreEnabled },
-      set: { store.setIssueCreateMoreEnabled($0) }
-    )
+  @objc private func milestoneSelected() {
+    issue.milestone = milestonePopup.selectedItem?.representedObject as? String ?? ""
   }
 
-  /// Loads team/project/user options once per editor lifetime.
+  @objc private func cycleSelected() {
+    issue.cycle = cyclePopup.selectedItem?.representedObject as? String ?? ""
+  }
+
+  func controlTextDidChange(_ obj: Notification) {
+    if obj.object as? NSTextField === titleField {
+      issue.title = titleField.stringValue
+    } else if obj.object as? NSTextField === parentField {
+      issue.parent = parentField.stringValue
+    }
+    updateControls()
+  }
+
+  func textDidChange(_ notification: Notification) {
+    issue.description = descriptionView.string
+  }
+
+  private var canCreate: Bool {
+    !isCreating
+      && !issue.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !issue.team.isEmpty
+  }
+
+  private func updateControls() {
+    if isLoadingOptions {
+      loadingSpinner.startAnimation(nil)
+    } else {
+      loadingSpinner.stopAnimation(nil)
+    }
+    createButton.title = isCreating ? "Creating..." : "Create"
+    createButton.isEnabled = canCreate
+  }
+
   private func loadOptionsIfNeeded() async {
-    guard !draft.hasLoadedOptions else {
-      return
+    guard !hasLoadedOptions else { return }
+    hasLoadedOptions = true
+    isLoadingOptions = true
+    updateControls()
+    defer {
+      isLoadingOptions = false
+      updateControls()
     }
 
-    draft.hasLoadedOptions = true
-    draft.isLoadingOptions = true
-    defer { draft.isLoadingOptions = false }
-
-    var optionLoadError: String?
-
+    var optionError: String?
     do {
-      draft.teams = try await store.linearIssueCreateTeamOptions()
+      teams = try await store.linearIssueCreateTeamOptions()
       applyCoreDefaults()
     } catch {
-      optionLoadError = error.localizedDescription.compactLine(limit: 160)
+      optionError = error.localizedDescription.compactLine(limit: 160)
     }
-
     do {
-      draft.assignees = try await store.linearIssueCreateAssigneeOptions()
+      assignees = try await store.linearIssueCreateAssigneeOptions()
     } catch {
-      optionLoadError = optionLoadError ?? error.localizedDescription.compactLine(limit: 160)
+      optionError = optionError ?? error.localizedDescription.compactLine(limit: 160)
     }
-
     do {
-      draft.projects = try await store.linearIssueCreateProjectOptions()
+      projects = try await store.linearIssueCreateProjectOptions()
     } catch {
-      optionLoadError = optionLoadError ?? error.localizedDescription.compactLine(limit: 160)
+      optionError = optionError ?? error.localizedDescription.compactLine(limit: 160)
     }
-
     await loadTeamExtras()
-    await loadMilestones()
     applyOptionDefaults()
-    draft.errorMessage = optionLoadError
+    await loadMilestones()
+    if let optionError {
+      errorLabel.stringValue = optionError
+      errorLabel.isHidden = false
+    }
+    syncAllPickers()
   }
 
-  /// Applies the configured default team, status, and priority to the draft.
   private func applyCoreDefaults() {
-    let defaultTeam = draft.teams.first { $0.id == store.linearIssueCreateDefaultTeamID }
-      ?? draft.teams.first
+    let defaultTeam = teams.first { $0.id == store.linearIssueCreateDefaultTeamID } ?? teams.first
     if let defaultTeam, store.linearIssueCreateDefaultTeamID != defaultTeam.id {
       store.setLinearIssueCreateDefaultTeamID(defaultTeam.id)
     }
-    draft.issue.team = defaultTeam?.id ?? ""
+    issue.team = defaultTeam?.id ?? ""
     let state = defaultState(for: defaultTeam)
     if let state, store.linearIssueCreateDefaultStateID != state.id {
       store.setLinearIssueCreateDefaultStateID(state.id)
     }
-    draft.issue.state = state?.id ?? ""
-    let hasValidPriority = LinearPriorityOption.allCases.contains {
-      $0.value == store.linearIssueCreateDefaultPriority
-    }
-    if !hasValidPriority {
+    issue.state = state?.id ?? ""
+    let hasValidPrio = LinearPriorityOption.allCases.contains { $0.value == store.linearIssueCreateDefaultPriority }
+    if !hasValidPrio {
       store.setLinearIssueCreateDefaultPriority(0)
     }
-    draft.issue.priority = hasValidPriority ? store.linearIssueCreateDefaultPriority : 0
+    issue.priority = hasValidPrio ? store.linearIssueCreateDefaultPriority : 0
   }
 
-  /// Applies the configured default project and label when they are still available.
   private func applyOptionDefaults() {
     if projectOptions.contains(where: { $0.id == store.linearIssueCreateDefaultProjectID }) {
-      draft.issue.project = store.linearIssueCreateDefaultProjectID
+      issue.project = store.linearIssueCreateDefaultProjectID
     }
-    if draft.labels.contains(where: { $0.id == store.linearIssueCreateDefaultLabelID }) {
-      draft.issue.label = store.linearIssueCreateDefaultLabelID
-    }
-  }
-
-  /// Loads cycles and labels for the selected team and prunes stale selections.
-  private func loadTeamExtras() async {
-    let teamID = draft.issue.team
-    guard !teamID.isEmpty else {
-      draft.cycles = []
-      draft.labels = []
-      draft.issue.cycle = ""
-      draft.issue.label = ""
-      return
-    }
-
-    do {
-      let cycles = try await store.linearIssueCreateCycleOptions(teamID: teamID)
-      let labels = try await store.linearIssueCreateLabelOptions(teamID: teamID)
-      guard draft.issue.team == teamID else { return }
-      draft.cycles = cycles
-      draft.labels = labels
-      if !draft.cycles.contains(where: { $0.id == draft.issue.cycle }) {
-        draft.issue.cycle = ""
-      }
-      if !draft.labels.contains(where: { $0.id == draft.issue.label }) {
-        draft.issue.label = ""
-      }
-    } catch {
-      guard draft.issue.team == teamID else { return }
-      draft.cycles = []
-      draft.labels = []
-      draft.issue.cycle = ""
-      draft.issue.label = ""
-      draft.errorMessage = draft.errorMessage ?? error.localizedDescription.compactLine(limit: 160)
+    if labels.contains(where: { $0.id == store.linearIssueCreateDefaultLabelID }) {
+      issue.label = store.linearIssueCreateDefaultLabelID
     }
   }
 
-  /// Loads milestones for the selected project and prunes a stale selection.
-  private func loadMilestones() async {
-    let projectID = draft.issue.project
-    guard !projectID.isEmpty else {
-      draft.milestones = []
-      draft.issue.milestone = ""
-      return
-    }
-
-    do {
-      let milestones = try await store.linearIssueCreateMilestoneOptions(projectID: projectID)
-      guard draft.issue.project == projectID else { return }
-      draft.milestones = milestones
-      if !draft.milestones.contains(where: { $0.id == draft.issue.milestone }) {
-        draft.issue.milestone = ""
-      }
-    } catch {
-      guard draft.issue.project == projectID else { return }
-      draft.milestones = []
-      draft.issue.milestone = ""
-      draft.errorMessage = draft.errorMessage ?? error.localizedDescription.compactLine(limit: 160)
-    }
-  }
-
-  /// Selects a sensible status when the current choice is unavailable for the selected team.
-  private func pruneStateSelection() {
-    if !statusOptions.contains(where: { $0.id == draft.issue.state }) {
-      draft.issue.state = defaultState(for: selectedTeam)?.id ?? ""
-    }
-  }
-
-  /// Clears the selected project when it is unavailable for the selected team.
-  private func pruneProjectSelection() {
-    if !draft.issue.project.isEmpty,
-       !projectOptions.contains(where: { $0.id == draft.issue.project }) {
-      draft.issue.project = ""
-    }
-  }
-
-  /// Clears the selected estimate when it is unavailable for the selected team.
-  private func pruneEstimateSelection() {
-    if let estimate = draft.issue.estimate,
-       !estimateOptions.contains(where: { $0.value == estimate }) {
-      draft.issue.estimate = nil
-    }
-  }
-
-  /// Resolves the configured status for a team, then falls back to its native unstarted state.
   private func defaultState(for team: LinearTeamOption?) -> LinearWorkflowState? {
     guard let team else { return nil }
     if team.id == store.linearIssueCreateDefaultTeamID,
@@ -474,117 +625,84 @@ struct LinearIssueEditorView: View {
     return team.states.first(where: { $0.type == "unstarted" }) ?? team.states.first
   }
 
-  /// Marks the configured value without replacing its useful human-readable label.
-  private func defaultAnnotatedLabel(_ label: String, isDefault: Bool) -> String {
-    isDefault ? "\(label) (Default)" : label
-  }
-
-  /// Returns a semantic symbol for a workflow state.
-  private func statusIcon(for state: LinearWorkflowState) -> String {
-    switch state.type {
-    case "completed":
-      "checkmark.circle.fill"
-    case "started":
-      "play.circle.fill"
-    case "canceled":
-      "xmark.circle.fill"
-    case "backlog":
-      "ellipsis.circle"
-    default:
-      "circle"
+  private func loadTeamExtras() async {
+    let teamID = issue.team
+    guard !teamID.isEmpty else {
+      cycles = []
+      labels = []
+      issue.cycle = ""
+      issue.label = ""
+      return
     }
-  }
-
-  /// Returns a semantic color for a workflow state.
-  private func statusColor(for state: LinearWorkflowState) -> Color {
-    switch state.type {
-    case "completed":
-      .blue
-    case "started":
-      .yellow
-    case "canceled":
-      .red
-    default:
-      .secondary
-    }
-  }
-
-  /// Visual style for a Linear priority option.
-  private func priorityStyle(for priority: LinearPriorityOption) -> (systemImage: String, color: Color) {
-    switch priority.value {
-    case 1:
-      ("exclamationmark.square.fill", .orange)
-    case 2:
-      ("arrow.up.circle.fill", .orange)
-    case 3:
-      ("equal.circle.fill", .yellow)
-    case 4:
-      ("arrow.down.circle.fill", .secondary)
-    default:
-      ("ellipsis.circle", .secondary)
-    }
-  }
-
-  /// Binding for the selected priority as a menu tag string.
-  private var priorityTagBinding: Binding<String> {
-    Binding(
-      get: { String(draft.issue.priority ?? -1) },
-      set: { rawValue in
-        let value = Int(rawValue) ?? -1
-        draft.issue.priority = value == -1 ? nil : value
+    do {
+      let c = try await store.linearIssueCreateCycleOptions(teamID: teamID)
+      let l = try await store.linearIssueCreateLabelOptions(teamID: teamID)
+      guard issue.team == teamID else { return }
+      cycles = c
+      labels = l
+      if !cycles.contains(where: { $0.id == issue.cycle }) { issue.cycle = "" }
+      if !labels.contains(where: { $0.id == issue.label }) { issue.label = "" }
+    } catch {
+      guard issue.team == teamID else { return }
+      cycles = []
+      labels = []
+      issue.cycle = ""
+      issue.label = ""
+      if errorLabel.isHidden {
+        errorLabel.stringValue = error.localizedDescription.compactLine(limit: 160)
+        errorLabel.isHidden = false
       }
-    )
+    }
   }
 
-  /// Binding for the due date field.
-  private var dueDateBinding: Binding<Date> {
-    Binding(
-      get: { draft.issue.dueDate ?? Calendar.autoupdatingCurrent.startOfDay(for: Date()) },
-      set: { draft.issue.dueDate = $0 }
-    )
+  private func loadMilestones() async {
+    let projectID = issue.project
+    guard !projectID.isEmpty else {
+      milestones = []
+      issue.milestone = ""
+      return
+    }
+    do {
+      let ms = try await store.linearIssueCreateMilestoneOptions(projectID: projectID)
+      guard issue.project == projectID else { return }
+      milestones = ms
+      if !milestones.contains(where: { $0.id == issue.milestone }) { issue.milestone = "" }
+    } catch {
+      guard issue.project == projectID else { return }
+      milestones = []
+      issue.milestone = ""
+      if errorLabel.isHidden {
+        errorLabel.stringValue = error.localizedDescription.compactLine(limit: 160)
+        errorLabel.isHidden = false
+      }
+    }
   }
 
-  /// Binding for the estimate picker.
-  private var estimateBinding: Binding<Int> {
-    Binding(
-      get: { draft.issue.estimate ?? -1 },
-      set: { draft.issue.estimate = $0 == -1 ? nil : $0 }
-    )
+  private func createIssue() async {
+    guard canCreate else { return }
+    isCreating = true
+    errorLabel.isHidden = true
+    updateControls()
+    do {
+      try await store.createLinearIssue(draft: issue)
+      if store.issueCreateMoreEnabled {
+        resetDraft()
+      } else {
+        close()
+      }
+    } catch {
+      errorLabel.stringValue = error.localizedDescription.compactLine(limit: 160)
+      errorLabel.isHidden = false
+    }
+    isCreating = false
+    updateControls()
   }
-}
 
-/// Observable draft state for the Linear issue creator window.
-private final class LinearIssueDraft: ObservableObject {
-  /// Editable issue create draft.
-  @Published var issue = LinearIssueCreateDraft()
-
-  /// Team and state options loaded from Linear.
-  @Published var teams: [LinearTeamOption] = []
-
-  /// User options loaded from Linear.
-  @Published var assignees: [LinearUserOption] = []
-
-  /// Project options loaded from Linear.
-  @Published var projects: [LinearProjectOption] = []
-
-  /// Cycle options loaded for the selected team.
-  @Published var cycles: [LinearCycleOption] = []
-
-  /// Label options loaded for the selected team.
-  @Published var labels: [LinearLabelOption] = []
-
-  /// Milestone options loaded for the selected project.
-  @Published var milestones: [LinearMilestoneOption] = []
-
-  /// Compact creation or options-loading error text.
-  @Published var errorMessage: String?
-
-  /// Whether a create command is currently in flight.
-  @Published var isCreating = false
-
-  /// Whether team/status options are currently loading.
-  @Published var isLoadingOptions = false
-
-  /// Whether options have already been requested.
-  @Published var hasLoadedOptions = false
+  func windowWillClose(_ notification: Notification) {
+    if let token = storeObserverToken {
+      store.removeObserver(token)
+      storeObserverToken = nil
+    }
+    onClose()
+  }
 }

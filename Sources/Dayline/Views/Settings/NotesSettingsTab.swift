@@ -1,60 +1,77 @@
-import SwiftUI
+import AppKit
+import Foundation
 
-/// Local note display settings for the menu.
-struct NotesSettingsTab: View {
-  @Environment(StatusStore.self) private var store
+/// Pure AppKit Notes settings tab.
+@MainActor
+final class NotesSettingsTabController: SettingsTabController {
+  private let store: StatusStore
+  let view = NSStackView()
+  var rootView: NSView { view }
 
-  var body: some View {
-    Form {
-      Section {
-        Toggle("Show Notes tab in menu", isOn: showsNotesSectionBinding)
-          .accessibilityIdentifier("settings.showsNotesSection")
+  private var showsNotesToggle: ClosureSwitch!
+  private let sortOrderPopup = NSPopUpButton()
+  private var keepOnTopToggle: ClosureSwitch!
 
-        Picker("Sort notes by", selection: localNoteSortOrderBinding) {
-          ForEach(LocalNoteSortOrder.allCases) { order in
-            Text(order.label).tag(order)
-          }
-        }
-        .disabled(!store.showsNotesSection)
-        .accessibilityIdentifier("settings.localNoteSortOrder")
-      } header: {
-        Label("Menu", systemImage: "list.bullet")
-      } footer: {
-        Text("Notes appear as a tab next to your issues. Scroll the list to see all of them.")
-      }
+  init(store: StatusStore) {
+    self.store = store
+    view.orientation = .vertical
+    view.alignment = .leading
+    view.spacing = 18
+    view.translatesAutoresizingMaskIntoConstraints = false
 
-      Section {
-        Toggle("Keep note windows on top", isOn: notesKeepOnTopBinding)
-          .accessibilityIdentifier("settings.notesKeepOnTop")
-      } header: {
-        Label("Window", systemImage: "macwindow")
-      }
+    buildUI()
+    refresh()
+  }
+
+  private func buildUI() {
+    let menuSection = GroupedFormSectionView(
+      title: "Menu",
+      systemImage: "list.bullet",
+      footer: "Notes appear as a tab next to your issues. Scroll the list to see all of them."
+    )
+    showsNotesToggle = menuSection.addToggleRow(
+      "Show Notes tab in menu",
+      isOn: store.showsNotesSection,
+      identifier: "settings.showsNotesSection"
+    ) { [weak self] on in self?.store.setShowsNotesSection(on) }
+
+    sortOrderPopup.target = self
+    sortOrderPopup.action = #selector(sortOrderSelected)
+    sortOrderPopup.setAccessibilityIdentifier("settings.localNoteSortOrder")
+    sortOrderPopup.translatesAutoresizingMaskIntoConstraints = false
+    for order in LocalNoteSortOrder.allCases {
+      let item = NSMenuItem(title: order.label, action: nil, keyEquivalent: "")
+      item.representedObject = order.rawValue
+      sortOrderPopup.menu?.addItem(item)
     }
-    .formStyle(.grouped)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    menuSection.addLabeledRow("Sort notes by", control: sortOrderPopup)
+
+    let windowSection = GroupedFormSectionView(title: "Window", systemImage: "macwindow")
+    keepOnTopToggle = windowSection.addToggleRow(
+      "Keep note windows on top",
+      isOn: store.notesKeepOnTop,
+      identifier: "settings.notesKeepOnTop"
+    ) { [weak self] on in self?.store.setNotesKeepOnTop(on) }
+
+    for section in [menuSection, windowSection] {
+      view.addArrangedSubview(section)
+      section.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
+    }
   }
 
-  /// Binding that persists whether the notes section appears in the menu.
-  private var showsNotesSectionBinding: Binding<Bool> {
-    Binding(
-      get: { store.showsNotesSection },
-      set: { store.setShowsNotesSection($0) }
-    )
+  func refresh() {
+    showsNotesToggle.state = store.showsNotesSection ? .on : .off
+    if let idx = sortOrderPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == store.localNoteSortOrder.rawValue }) {
+      sortOrderPopup.selectItem(at: idx)
+    }
+    sortOrderPopup.isEnabled = store.showsNotesSection
+    keepOnTopToggle.state = store.notesKeepOnTop ? .on : .off
   }
 
-  /// Binding that persists whether note windows float above other windows.
-  private var notesKeepOnTopBinding: Binding<Bool> {
-    Binding(
-      get: { store.notesKeepOnTop },
-      set: { store.setNotesKeepOnTop($0) }
-    )
-  }
-
-  /// Binding that forwards local note ordering changes to the store.
-  private var localNoteSortOrderBinding: Binding<LocalNoteSortOrder> {
-    Binding(
-      get: { store.localNoteSortOrder },
-      set: { store.setLocalNoteSortOrder($0) }
-    )
+  @objc private func sortOrderSelected() {
+    if let raw = sortOrderPopup.selectedItem?.representedObject as? String,
+       let order = LocalNoteSortOrder(rawValue: raw) {
+      store.setLocalNoteSortOrder(order)
+    }
   }
 }

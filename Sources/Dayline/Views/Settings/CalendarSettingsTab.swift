@@ -1,155 +1,166 @@
-import SwiftUI
+import AppKit
+import Foundation
 
-/// Calendar menu, menu bar title, and meeting alert settings.
-struct CalendarSettingsTab: View {
-  @Environment(StatusStore.self) private var store
+/// Pure AppKit Calendar settings tab (menu visibility, menu bar title, meeting alerts).
+@MainActor
+final class CalendarSettingsTabController: SettingsTabController {
+  private let store: StatusStore
+  let view = NSStackView()
+  var rootView: NSView { view }
 
-  /// Supported pre-meeting menu bar title lead choices in minutes.
   private let menuBarLeadTimeOptions = [0, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120]
+  private let meetingAlertLeadOptions = [0, 1, 2, 5, 10, 15, 30]
+  private let meetingAlertSnoozeOptions = [1, 2, 5, 10, 15, 30]
 
-  var body: some View {
-    Form {
-      Section {
-        Toggle("Show calendar in menu", isOn: showsCalendarSectionBinding)
-          .accessibilityIdentifier("settings.showsCalendarSection")
+  private var showsCalendarToggle: ClosureSwitch!
+  private var showsSourceNamesToggle: ClosureSwitch!
+  private var showsAllDayToggle: ClosureSwitch!
+  private let leadTimePopup = NSPopUpButton()
+  private var alertEnabledToggle: ClosureSwitch!
+  private var alertRequiresLinkToggle: ClosureSwitch!
+  private let alertLeadPopup = NSPopUpButton()
+  private let alertSnoozePopup = NSPopUpButton()
 
-        Toggle("Show calendar names", isOn: showsCalendarSourceNamesBinding)
-          .disabled(!store.showsCalendarSection)
-          .accessibilityIdentifier("settings.showsCalendarSourceNames")
+  init(store: StatusStore) {
+    self.store = store
+    view.orientation = .vertical
+    view.alignment = .leading
+    view.spacing = 18
+    view.translatesAutoresizingMaskIntoConstraints = false
 
-        Toggle("Show all-day events", isOn: showsAllDayEventsBinding)
-          .disabled(!store.showsCalendarSection)
-          .accessibilityIdentifier("settings.showsAllDayEvents")
-      } header: {
-        Label("Menu", systemImage: "list.bullet")
-      }
+    buildUI()
+    refresh()
+  }
 
-      Section {
-        Picker("Before event starts", selection: menuBarLeadTimeBinding) {
-          ForEach(menuBarLeadTimePickerOptions, id: \.self) { minutes in
-            Text(minutesLabel(for: minutes)).tag(minutes)
-          }
-        }
-        .accessibilityIdentifier("settings.menuBarEventLeadTime")
+  private func buildUI() {
+    let menuSection = GroupedFormSectionView(title: "Menu", systemImage: "list.bullet")
+    showsCalendarToggle = menuSection.addToggleRow(
+      "Show calendar in menu",
+      isOn: store.showsCalendarSection,
+      identifier: "settings.showsCalendarSection"
+    ) { [weak self] on in self?.store.setShowsCalendarSection(on) }
 
-      } header: {
-        Label("Menu bar title", systemImage: "menubar.rectangle")
-      } footer: {
-        Text("Upcoming events appear within the before-start window. Ongoing events stay visible until they end.")
-      }
+    showsSourceNamesToggle = menuSection.addToggleRow(
+      "Show calendar names",
+      isOn: store.showsCalendarSourceNames,
+      identifier: "settings.showsCalendarSourceNames"
+    ) { [weak self] on in self?.store.setShowsCalendarSourceNames(on) }
 
-      Section {
-        Toggle("Full-screen meeting alerts", isOn: meetingAlertEnabledBinding)
-          .accessibilityIdentifier("settings.meetingAlertEnabled")
+    showsAllDayToggle = menuSection.addToggleRow(
+      "Show all-day events",
+      isOn: store.showsAllDayEvents,
+      identifier: "settings.showsAllDayEvents"
+    ) { [weak self] on in self?.store.setShowsAllDayEvents(on) }
 
-        Toggle("Only alert for meetings with links", isOn: meetingAlertRequiresMeetingLinkBinding)
-          .disabled(!store.meetingAlertEnabled)
-          .accessibilityIdentifier("settings.meetingAlertRequiresMeetingLink")
+    let menuBarSection = GroupedFormSectionView(
+      title: "Menu bar title",
+      systemImage: "menubar.rectangle",
+      footer: "Upcoming events appear within the before-start window. Ongoing events stay visible until they end."
+    )
+    leadTimePopup.target = self
+    leadTimePopup.action = #selector(leadTimeSelected)
+    leadTimePopup.setAccessibilityIdentifier("settings.menuBarEventLeadTime")
+    leadTimePopup.translatesAutoresizingMaskIntoConstraints = false
+    menuBarSection.addLabeledRow("Before event starts", control: leadTimePopup)
 
-        Picker("Show alert", selection: meetingAlertLeadBinding) {
-          ForEach(meetingAlertLeadPickerOptions, id: \.self) { minutes in
-            Text(minutes == 0 ? "When the meeting starts" : "\(minutes) min before").tag(minutes)
-          }
-        }
-        .disabled(!store.meetingAlertEnabled)
-        .accessibilityIdentifier("settings.meetingAlertLead")
+    let alertsSection = GroupedFormSectionView(title: "Meeting alerts", systemImage: "bell.badge")
+    alertEnabledToggle = alertsSection.addToggleRow(
+      "Full-screen meeting alerts",
+      isOn: store.meetingAlertEnabled,
+      identifier: "settings.meetingAlertEnabled"
+    ) { [weak self] on in self?.store.setMeetingAlertEnabled(on) }
 
-        Picker("Default snooze", selection: meetingAlertSnoozeBinding) {
-          ForEach(meetingAlertSnoozePickerOptions, id: \.self) { minutes in
-            Text(minutesLabel(for: minutes)).tag(minutes)
-          }
-        }
-        .disabled(!store.meetingAlertEnabled)
-        .accessibilityIdentifier("settings.meetingAlertSnooze")
-      } header: {
-        Label("Meeting alerts", systemImage: "bell.badge")
-      }
+    alertRequiresLinkToggle = alertsSection.addToggleRow(
+      "Only alert for meetings with links",
+      isOn: store.meetingAlertRequiresMeetingLink,
+      identifier: "settings.meetingAlertRequiresMeetingLink"
+    ) { [weak self] on in self?.store.setMeetingAlertRequiresMeetingLink(on) }
+
+    alertLeadPopup.target = self
+    alertLeadPopup.action = #selector(alertLeadSelected)
+    alertLeadPopup.setAccessibilityIdentifier("settings.meetingAlertLead")
+    alertLeadPopup.translatesAutoresizingMaskIntoConstraints = false
+    alertsSection.addLabeledRow("Show alert", control: alertLeadPopup)
+
+    alertSnoozePopup.target = self
+    alertSnoozePopup.action = #selector(alertSnoozeSelected)
+    alertSnoozePopup.setAccessibilityIdentifier("settings.meetingAlertSnooze")
+    alertSnoozePopup.translatesAutoresizingMaskIntoConstraints = false
+    alertsSection.addLabeledRow("Default snooze", control: alertSnoozePopup)
+
+    for section in [menuSection, menuBarSection, alertsSection] {
+      view.addArrangedSubview(section)
+      section.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
     }
-    .formStyle(.grouped)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  /// Binding that forwards menu bar pre-meeting window changes to the store.
-  private var menuBarLeadTimeBinding: Binding<Int> {
-    Binding(
-      get: { store.menuBarEventLeadTimeMinutes },
-      set: { store.setMenuBarEventLeadTime(minutes: $0) }
-    )
+  func refresh() {
+    showsCalendarToggle.state = store.showsCalendarSection ? .on : .off
+    showsSourceNamesToggle.state = store.showsCalendarSourceNames ? .on : .off
+    showsSourceNamesToggle.isEnabled = store.showsCalendarSection
+    showsAllDayToggle.state = store.showsAllDayEvents ? .on : .off
+    showsAllDayToggle.isEnabled = store.showsCalendarSection
+
+    let leadChoices = Array(Set(menuBarLeadTimeOptions + [store.menuBarEventLeadTimeMinutes])).sorted()
+    leadTimePopup.removeAllItems()
+    for m in leadChoices {
+      let item = NSMenuItem(title: minutesLabel(m), action: nil, keyEquivalent: "")
+      item.representedObject = m
+      leadTimePopup.menu?.addItem(item)
+    }
+    if let idx = leadTimePopup.itemArray.firstIndex(where: { ($0.representedObject as? Int) == store.menuBarEventLeadTimeMinutes }) {
+      leadTimePopup.selectItem(at: idx)
+    }
+
+    alertEnabledToggle.state = store.meetingAlertEnabled ? .on : .off
+    alertRequiresLinkToggle.state = store.meetingAlertRequiresMeetingLink ? .on : .off
+    alertRequiresLinkToggle.isEnabled = store.meetingAlertEnabled
+
+    let alertLeadChoices = Array(Set(meetingAlertLeadOptions + [store.meetingAlertLeadMinutes])).sorted()
+    alertLeadPopup.removeAllItems()
+    for m in alertLeadChoices {
+      let title = m == 0 ? "When the meeting starts" : "\(m) min before"
+      let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+      item.representedObject = m
+      alertLeadPopup.menu?.addItem(item)
+    }
+    if let idx = alertLeadPopup.itemArray.firstIndex(where: { ($0.representedObject as? Int) == store.meetingAlertLeadMinutes }) {
+      alertLeadPopup.selectItem(at: idx)
+    }
+    alertLeadPopup.isEnabled = store.meetingAlertEnabled
+
+    let snoozeChoices = Array(Set(meetingAlertSnoozeOptions + [store.meetingAlertSnoozeMinutes])).sorted()
+    alertSnoozePopup.removeAllItems()
+    for m in snoozeChoices {
+      let item = NSMenuItem(title: minutesLabel(m), action: nil, keyEquivalent: "")
+      item.representedObject = m
+      alertSnoozePopup.menu?.addItem(item)
+    }
+    if let idx = alertSnoozePopup.itemArray.firstIndex(where: { ($0.representedObject as? Int) == store.meetingAlertSnoozeMinutes }) {
+      alertSnoozePopup.selectItem(at: idx)
+    }
+    alertSnoozePopup.isEnabled = store.meetingAlertEnabled
   }
 
-  /// Lead time choices plus any existing custom stored value.
-  private var menuBarLeadTimePickerOptions: [Int] {
-    Array(Set(menuBarLeadTimeOptions + [store.menuBarEventLeadTimeMinutes])).sorted()
-  }
-
-  /// Binding that persists whether the calendar section appears in the menu.
-  private var showsCalendarSectionBinding: Binding<Bool> {
-    Binding(
-      get: { store.showsCalendarSection },
-      set: { store.setShowsCalendarSection($0) }
-    )
-  }
-
-  /// Binding that persists whether event rows show source calendar names.
-  private var showsCalendarSourceNamesBinding: Binding<Bool> {
-    Binding(
-      get: { store.showsCalendarSourceNames },
-      set: { store.setShowsCalendarSourceNames($0) }
-    )
-  }
-
-  /// Binding that persists whether all-day events appear in the menu.
-  private var showsAllDayEventsBinding: Binding<Bool> {
-    Binding(
-      get: { store.showsAllDayEvents },
-      set: { store.setShowsAllDayEvents($0) }
-    )
-  }
-
-  /// Binding that persists whether full-screen meeting alerts are enabled.
-  private var meetingAlertEnabledBinding: Binding<Bool> {
-    Binding(
-      get: { store.meetingAlertEnabled },
-      set: { store.setMeetingAlertEnabled($0) }
-    )
-  }
-
-  /// Binding that limits full-screen alerts to events with real join links.
-  private var meetingAlertRequiresMeetingLinkBinding: Binding<Bool> {
-    Binding(
-      get: { store.meetingAlertRequiresMeetingLink },
-      set: { store.setMeetingAlertRequiresMeetingLink($0) }
-    )
-  }
-
-  /// Binding that persists how early the meeting alert may appear.
-  private var meetingAlertLeadBinding: Binding<Int> {
-    Binding(
-      get: { store.meetingAlertLeadMinutes },
-      set: { store.setMeetingAlertLead(minutes: $0) }
-    )
-  }
-
-  /// Alert lead choices plus any existing custom stored value.
-  private var meetingAlertLeadPickerOptions: [Int] {
-    Array(Set([0, 1, 2, 5, 10, 15, 30] + [store.meetingAlertLeadMinutes])).sorted()
-  }
-
-  /// Binding that persists the duration used by the meeting alert's Snooze button.
-  private var meetingAlertSnoozeBinding: Binding<Int> {
-    Binding(
-      get: { store.meetingAlertSnoozeMinutes },
-      set: { store.setMeetingAlertSnooze(minutes: $0) }
-    )
-  }
-
-  /// Practical snooze choices plus any existing custom stored value.
-  private var meetingAlertSnoozePickerOptions: [Int] {
-    Array(Set([1, 2, 5, 10, 15, 30] + [store.meetingAlertSnoozeMinutes])).sorted()
-  }
-
-  /// Returns a compact label for a minute-based menu bar title setting.
-  private func minutesLabel(for minutes: Int) -> String {
+  private func minutesLabel(_ minutes: Int) -> String {
     minutes == 1 ? "1 minute" : "\(minutes) minutes"
+  }
+
+  @objc private func leadTimeSelected() {
+    if let m = leadTimePopup.selectedItem?.representedObject as? Int {
+      store.setMenuBarEventLeadTime(minutes: m)
+    }
+  }
+
+  @objc private func alertLeadSelected() {
+    if let m = alertLeadPopup.selectedItem?.representedObject as? Int {
+      store.setMeetingAlertLead(minutes: m)
+    }
+  }
+
+  @objc private func alertSnoozeSelected() {
+    if let m = alertSnoozePopup.selectedItem?.representedObject as? Int {
+      store.setMeetingAlertSnooze(minutes: m)
+    }
   }
 }

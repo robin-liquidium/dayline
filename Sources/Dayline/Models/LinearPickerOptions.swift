@@ -1,23 +1,24 @@
+import AppKit
 import Foundation
-import SwiftUI
 
-/// SwiftUI color parsed from a Linear hex color string.
-extension Color {
-  /// Creates a color from a hex string such as `#FF5500`, falling back to gray.
-  init(linearHex hex: String) {
+/// AppKit color parsed from a Linear/GitHub hex color string.
+extension NSColor {
+  /// Creates a color from a hex string such as `#FF5500`, falling back to secondary label color.
+  convenience init(linearHex hex: String) {
     var digits = hex.trimmingCharacters(in: .whitespacesAndNewlines)
     if digits.hasPrefix("#") {
       digits.removeFirst()
     }
     var value: UInt64 = 0
     guard digits.count == 6, Scanner(string: digits).scanHexInt64(&value) else {
-      self = .gray
+      self.init(calibratedWhite: 0.5, alpha: 1)
       return
     }
-    self = Color(
-      red: Double((value >> 16) & 0xFF) / 255,
-      green: Double((value >> 8) & 0xFF) / 255,
-      blue: Double(value & 0xFF) / 255
+    self.init(
+      srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+      green: CGFloat((value >> 8) & 0xFF) / 255,
+      blue: CGFloat(value & 0xFF) / 255,
+      alpha: 1
     )
   }
 }

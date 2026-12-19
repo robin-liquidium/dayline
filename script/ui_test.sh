@@ -2,6 +2,40 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Never hijack the local desktop by default: XCUITests run automatically on GitHub
+# Actions macos-26 runners (0 bytes local disk, zero mouse/keyboard disruption).
+# Pass --local only when explicitly running on a dedicated/local desktop, or
+# pass --remote to trigger & watch the cloud macos-26 UI test run via `gh`.
+if [[ "${1:-}" == "--local" || "${1:-}" == "--host" ]]; then
+  shift
+elif [[ "${1:-}" == "--remote" ]]; then
+  shift
+  branch="$(git -C "$ROOT_DIR" rev-parse --abbrev-ref HEAD)"
+  only_testing=""
+  for arg in "$@"; do
+    if [[ "$arg" == -only-testing:* ]]; then
+      only_testing="${arg#-only-testing:}"
+    fi
+  done
+  if [[ -n "$only_testing" ]]; then
+    gh workflow run ci.yml --ref "$branch" -f only_testing="$only_testing"
+  else
+    gh workflow run ci.yml --ref "$branch"
+  fi
+  echo "Dispatched remote macos-26 XCUITest run on branch '$branch'. Monitor with: gh run watch"
+  exit 0
+elif [[ "${DAYLINE_UI_TEST_CI:-0}" != "1" && "${DAYLINE_UI_TEST_LOCAL:-0}" != "1" ]]; then
+  cat >&2 <<'MSG'
+Refusing to hijack the local Mac desktop for XCUITests.
+Use one of these non-blocking options instead:
+  1. Fast headless AppKit + unit tests (0s mouse/focus impact, 0 disk): swift test
+  2. Cloud macos-26 XCUITests (0 local disk, free on GitHub Actions):  ./script/ui_test.sh --remote
+  3. Explicit local desktop run (blocks mouse/keyboard):               ./script/ui_test.sh --local
+MSG
+  exit 2
+fi
+
 RESULTS_DIR="$ROOT_DIR/dist/ui-test-results"
 RUN_ID="${DAYLINE_UI_TEST_RUN_ID:-$(date +%Y%m%d-%H%M%S)-$(/usr/bin/uuidgen | /usr/bin/tr '[:upper:]' '[:lower:]')}"
 if [[ ! "$RUN_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
@@ -102,7 +136,6 @@ if [[ "$IS_TARGETED_RUN" == false ]]; then
 
   REQUIRED_BREADCRUMBS=(
     "App launched version"
-    "Mock refresh completed"
     "Issue source selected github"
     "Issue source selected linear"
     "Issue source selected reminders"

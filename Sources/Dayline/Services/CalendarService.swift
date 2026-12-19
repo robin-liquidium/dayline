@@ -7,6 +7,32 @@ struct GoogleAccountDiscovery: Sendable {
   let calendars: [GoogleCalendarSource]
 }
 
+/// Bounded ETag cache for Google Calendar event pages so unchanged 2-minute
+/// polls return 304 Not Modified without downloading or decoding JSON.
+private actor CalendarETagCache {
+  static let shared = CalendarETagCache()
+
+  struct Entry {
+    let etag: String
+    let items: [GoogleCalendarEvent]
+    let nextPageToken: String?
+  }
+
+  private var entries: [String: Entry] = [:]
+  private let maxEntries = 64
+
+  func entry(for key: String) -> Entry? {
+    entries[key]
+  }
+
+  func store(_ entry: Entry, for key: String) {
+    if entries.count >= maxEntries, entries[key] == nil {
+      entries.removeAll(keepingCapacity: true)
+    }
+    entries[key] = entry
+  }
+}
+
 /// Fetches and normalizes calendar metadata and events from the Google Calendar API.
 struct CalendarService: Sendable {
   /// OAuth session supplying one Google account's access tokens.
@@ -95,12 +121,35 @@ struct CalendarService: Sendable {
         throw OAuthError.httpError(-1, "Could not build the Google Calendar request URL.")
       }
 
-      let data = try await authSession.authorizedData(for: URLRequest(url: url))
-      let response = try JSONDecoder().decode(GoogleCalendarEventsResponse.self, from: data)
-      let page = Self.partition(response.items ?? [], accountID: accountID, calendar: calendar, now: cutoff)
-      batch.events += page.events
-      batch.declinedKeys.formUnion(page.declinedKeys)
-      pageToken = response.nextPageToken
+      let cacheKey = "\(accountID.uuidString)|\(calendar.id)|\(url.absoluteString)"
+      let cached = await CalendarETagCache.shared.entry(for: cacheKey)
+      let result = try await authSession.authorizedConditionalData(
+        for: URLRequest(url: url),
+        etag: cached?.etag
+      )
+      if let data = result.data {
+        let response = try JSONDecoder().decode(GoogleCalendarEventsResponse.self, from: data)
+        let items = response.items ?? []
+        let page = Self.partition(items, accountID: accountID, calendar: calendar, now: cutoff)
+        if let etag = result.etag {
+          // Cache raw decoded events so 304 Not Modified always applies current
+          // calendar metadata (e.g., renamed calendar label) and cutoff time.
+          await CalendarETagCache.shared.store(
+            CalendarETagCache.Entry(etag: etag, items: items, nextPageToken: response.nextPageToken),
+            for: cacheKey
+          )
+        }
+        batch.events += page.events
+        batch.declinedKeys.formUnion(page.declinedKeys)
+        pageToken = response.nextPageToken
+      } else if let cached {
+        let page = Self.partition(cached.items, accountID: accountID, calendar: calendar, now: cutoff)
+        batch.events += page.events
+        batch.declinedKeys.formUnion(page.declinedKeys)
+        pageToken = cached.nextPageToken
+      } else {
+        pageToken = nil
+      }
     } while pageToken != nil
 
     batch.events.sort { $0.startDate < $1.startDate }

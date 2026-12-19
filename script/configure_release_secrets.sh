@@ -3,7 +3,6 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SPARKLE_KEY_ACCOUNT="dayline"
-SPARKLE_KEY_TOOL="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/generate_keys"
 SPARKLE_KEY_TEMP_DIR=""
 
 cleanup() {
@@ -47,10 +46,8 @@ if [[ -z "$certificate_password" || -z "$api_key_id" || -z "$issuer_id" ]]; then
   exit 2
 fi
 
-if [[ ! -x "$SPARKLE_KEY_TOOL" ]]; then
-  echo "Resolving Sparkle's signing tools..."
-  swift build >/dev/null
-fi
+echo "Resolving Sparkle's signing tools..."
+SPARKLE_KEY_TOOL="$("$ROOT_DIR/script/sparkle_tool.sh" generate_keys)"
 
 if ! "$SPARKLE_KEY_TOOL" --account "$SPARKLE_KEY_ACCOUNT" -p >/dev/null 2>&1; then
   echo "No Sparkle key exists in the macOS Keychain for account $SPARKLE_KEY_ACCOUNT." >&2

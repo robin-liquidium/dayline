@@ -1,57 +1,35 @@
 import AppKit
 @testable import Dayline
-import MarkdownEngine
-import SwiftUI
 import Testing
 
 @MainActor
 struct MarkdownRenderingIntegrationTests {
   init() {
-    // SwiftPM does not launch an AppKit application before constructing editor views.
     _ = NSApplication.shared
   }
 
   @Test func noteEditorUsesProductionFont() throws {
     let store = StatusStore(mockData: MockData.make())
-    let editor = NoteEditorView(request: .existing("mock-note-1"))
-      .environment(store)
-      .frame(width: 500, height: 420)
-    let hostingView = NSHostingView(rootView: editor)
-    hostingView.frame = NSRect(x: 0, y: 0, width: 500, height: 420)
-
-    let textView = try waitForTextView(in: hostingView) {
-      $0.textStorage?.string.hasPrefix("Landing page ideas") == true
-    }
+    let controller = NoteEditorWindowController(store: store, request: .existing("mock-note-1"), onClose: {})
+    let textView = controller.textView
+    #expect(textView.textStorage?.string.hasPrefix("Landing page ideas") == true)
     let font = try #require(textView.font)
     #expect(font.familyName == NoteEditorAppearance.bodyFont.familyName)
     #expect(font.pointSize == NoteEditorAppearance.bodyFont.pointSize)
   }
 
-  @Test func complexMarkdownUsesEngineRenderedSemanticsWithoutLosingUnicode() throws {
+  @Test func complexMarkdownUsesNativeRenderedSemanticsWithoutLosingUnicode() throws {
     let source = """
     Plain *italic words* and **bold words** remain visible.
 
     * First bullet with *nested emphasis*
     * Second bullet keeps emoji 🚀 and café.
     """
-    let configuration = NoteFormattingBridge().configuration
-    #expect(configuration.lists.helpersEnabled)
-    #expect(!configuration.lists.autoClosePairsEnabled)
+    let style = DaylineMarkdownStyle.configuration(compact: false)
+    let textView = MarkdownTextView(style: style, isEditable: true)
+    textView.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
+    textView.setMarkdown(source)
 
-    let editor = NativeTextViewWrapper(
-      text: .constant(source),
-      configuration: configuration,
-      fontName: NoteEditorAppearance.bodyFont.fontName,
-      fontSize: NoteEditorAppearance.bodyFont.pointSize,
-      documentId: "markdown-rendering-integration"
-    )
-    let hostingView = NSHostingView(rootView: editor.frame(width: 700, height: 400))
-    hostingView.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
-    hostingView.layoutSubtreeIfNeeded()
-
-    let textView = try waitForTextView(in: hostingView) {
-      $0.textStorage?.string == source
-    }
     let rendered = try #require(textView.textStorage)
     #expect(rendered.string == source)
 
@@ -70,11 +48,11 @@ struct MarkdownRenderingIntegrationTests {
 
     let italicMarker = sourceNSString.range(of: "*italic words*")
     let hiddenMarkerFont = try #require(rendered.attribute(.font, at: italicMarker.location, effectiveRange: nil) as? NSFont)
-    #expect(hiddenMarkerFont.pointSize == configuration.markers.hiddenMarkerFontSize)
+    #expect(hiddenMarkerFont.pointSize == DaylineMarkdownStyle.hiddenMarkerFontSize)
 
     let firstBullet = sourceNSString.range(of: "* First bullet")
     #expect(rendered.attribute(
-      NSAttributedString.Key("BulletListMarker"),
+      .bulletListMarker,
       at: firstBullet.location,
       effectiveRange: nil
     ) as? Bool == true)
@@ -83,40 +61,5 @@ struct MarkdownRenderingIntegrationTests {
     )
     #expect(bulletStyle.firstLineHeadIndent > 0)
     #expect(bulletStyle.headIndent > bulletStyle.firstLineHeadIndent)
-  }
-
-  private func waitForTextView(
-    in hostingView: NSView,
-    condition: (NSTextView) -> Bool
-  ) throws -> NSTextView {
-    let deadline = Date().addingTimeInterval(2)
-    repeat {
-      hostingView.layoutSubtreeIfNeeded()
-      if let textView = findTextView(in: hostingView, condition: condition) {
-        return textView
-      }
-      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-    } while Date() < deadline
-    hostingView.layoutSubtreeIfNeeded()
-    let matchingTextView = findTextView(in: hostingView, condition: condition)
-    return try #require(
-      matchingTextView,
-      "Timed out waiting for a matching NSTextView"
-    )
-  }
-
-  private func findTextView(
-    in view: NSView,
-    condition: (NSTextView) -> Bool
-  ) -> NSTextView? {
-    if let textView = view as? NSTextView, condition(textView) {
-      return textView
-    }
-    for subview in view.subviews {
-      if let textView = findTextView(in: subview, condition: condition) {
-        return textView
-      }
-    }
-    return nil
   }
 }

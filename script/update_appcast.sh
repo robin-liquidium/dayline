@@ -67,12 +67,8 @@ generate_appcast() {
     exit 2
   }
 
-  generator="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
-  verifier="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/sign_update"
-  [[ -x "$generator" && -x "$verifier" ]] || {
-    echo "Sparkle publishing tools are missing. Run swift build first." >&2
-    exit 2
-  }
+  generator="$("$ROOT_DIR/script/sparkle_tool.sh" generate_appcast)"
+  verifier="$("$ROOT_DIR/script/sparkle_tool.sh" sign_update)"
 
   APPCAST_WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/dayline-appcast.XXXXXX")"
   archives_dir="$APPCAST_WORK_DIR/archives"

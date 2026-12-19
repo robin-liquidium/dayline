@@ -70,7 +70,7 @@ jobs:
           echo "APPCAST_DEPLOY_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
       - name: Resolve Sparkle publishing tools
-        run: swift build
+        run: ./script/sparkle_tool.sh generate_appcast >/dev/null && ./script/sparkle_tool.sh sign_update >/dev/null
 
       - name: Import Developer ID certificate
         env:

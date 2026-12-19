@@ -19,12 +19,18 @@ final class DaylineUITests: XCTestCase {
   override func setUpWithError() throws {
     continueAfterFailure = false
 
-    let sourceFileURL = URL(fileURLWithPath: #filePath)
-    let repositoryURL = sourceFileURL
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-    let appURL = repositoryURL.appending(path: "dist/Dayline Mock.app")
+    let appURL: URL
+    if let overridePath = ProcessInfo.processInfo.environment["DAYLINE_UI_TEST_APP_PATH"],
+       !overridePath.isEmpty {
+      appURL = URL(fileURLWithPath: overridePath)
+    } else {
+      let sourceFileURL = URL(fileURLWithPath: #filePath)
+      let repositoryURL = sourceFileURL
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+      appURL = repositoryURL.appending(path: "dist/Dayline Mock.app")
+    }
     guard FileManager.default.fileExists(atPath: appURL.path) else {
       throw XCTSkip("Dayline mock app does not exist at \(appURL.path)")
     }
@@ -65,9 +71,7 @@ final class DaylineUITests: XCTestCase {
     try XCTContext.runActivity(named: "Open menu and verify core sections") { _ in
       try openMenu()
 
-      assertExists("dayline.refresh")
       assertExists("dayline.settings")
-      assertExists("dayline.quit")
       let updateButton = element("dayline.update")
       assertExists("dayline.update")
       XCTAssertFalse(updateButton.isEnabled, "Mock Update button should not advertise an unavailable action")
@@ -76,12 +80,10 @@ final class DaylineUITests: XCTestCase {
       assertExists("issues.source.reminders")
       assertExists("issues.source.notes")
       assertNoVisibleHorizontalScrollBars()
-      element("dayline.refresh").click()
-      assertExists("dayline.refresh")
       attachCheckpoint(
         "core-menu",
         identifiers: [
-          "dayline.refresh", "dayline.settings", "dayline.quit", "dayline.update",
+          "dayline.settings", "dayline.update",
           "calendar.event.mock-standup", "linear.issue.DAY-104", "issues.source.notes",
         ]
       )
@@ -133,7 +135,7 @@ final class DaylineUITests: XCTestCase {
     element("dayline.settings").click()
     let settings = app.windows["settings"]
     XCTAssertTrue(settings.waitForExistenceIfNeeded(timeout: 5))
-    waitForRemoval(element("dayline.refresh"))
+    waitForRemoval(element("dayline.settings"))
     app.staticTexts["Issues"].firstMatch.click()
     element("settings.issueClickAction").click()
     app.menuItems["Open in browser"].firstMatch.click()
@@ -155,7 +157,7 @@ final class DaylineUITests: XCTestCase {
 
     element("dayline.settings").click()
     XCTAssertTrue(settings.waitForExistenceIfNeeded(timeout: 5))
-    waitForRemoval(element("dayline.refresh"))
+    waitForRemoval(element("dayline.settings"))
     element("settings.issueClickModifier").click()
     app.menuItems["Option (⌥)"].firstMatch.click()
     XCTAssertEqual(element("settings.issueClickModifier").value as? String, "Option (⌥)")
@@ -173,7 +175,7 @@ final class DaylineUITests: XCTestCase {
     try openMenu()
     element("dayline.settings").click()
     XCTAssertTrue(settings.waitForExistenceIfNeeded(timeout: 5))
-    waitForRemoval(element("dayline.refresh"))
+    waitForRemoval(element("dayline.settings"))
     app.staticTexts["Issues"].firstMatch.click()
     XCTAssertEqual(element("settings.issueClickAction").value as? String, "Open in browser")
     XCTAssertEqual(element("settings.issueClickModifier").value as? String, "Option (⌥)")
@@ -549,7 +551,7 @@ final class DaylineUITests: XCTestCase {
     XCTAssertTrue(calendarEventWindow.waitForExistenceIfNeeded(timeout: 5))
     let calendarEventTitle = element("calendarEventEditor.title")
     XCTAssertTrue(calendarEventTitle.waitForExistenceIfNeeded(timeout: 5))
-    let statusMenuIndicator = element("dayline.refresh")
+    let statusMenuIndicator = element("dayline.settings")
     if statusMenuIndicator.exists {
       let statusItem = app.descendants(matching: .statusItem)["dayline.menuBarItem"].firstMatch
       XCTAssertTrue(statusItem.waitForExistenceIfNeeded(timeout: 3))
@@ -915,7 +917,7 @@ final class DaylineUITests: XCTestCase {
   }
 
   private func openMenu() throws {
-    if element("dayline.refresh").exists {
+    if element("dayline.settings").exists {
       return
     }
 
@@ -926,7 +928,7 @@ final class DaylineUITests: XCTestCase {
     }
 
     statusItem.click()
-    XCTAssertTrue(element("dayline.refresh").waitForExistenceIfNeeded(timeout: 5))
+    XCTAssertTrue(element("dayline.settings").waitForExistenceIfNeeded(timeout: 5))
   }
 
   private func element(_ identifier: String) -> XCUIElement {

@@ -1,5 +1,4 @@
-import MarkdownEngine
-import SwiftUI
+import AppKit
 
 /// Markdown transformations exposed in the native Format menu.
 enum NoteFormattingAction {
@@ -28,135 +27,54 @@ enum NoteFormattingAction {
   }
 }
 
-/// Formatting closure published by the active note editor scene.
-struct NoteFormattingActions {
-  let perform: (NoteFormattingAction) -> Void
+/// Responder-chain protocol adopted by the active note editor window / text view.
+@MainActor
+@objc protocol NoteFormattingTarget: AnyObject {
+  @objc func formatBold(_ sender: Any?)
+  @objc func formatItalic(_ sender: Any?)
+  @objc func formatStrikethrough(_ sender: Any?)
+  @objc func formatInlineCode(_ sender: Any?)
+  @objc func formatLink(_ sender: Any?)
+  @objc func formatUnorderedList(_ sender: Any?)
+  @objc func formatOrderedList(_ sender: Any?)
+  @objc func formatBlockquote(_ sender: Any?)
+  @objc func formatHeading1(_ sender: Any?)
+  @objc func formatHeading2(_ sender: Any?)
+  @objc func formatHeading3(_ sender: Any?)
 }
 
-private struct NoteFormattingActionsKey: FocusedValueKey {
-  typealias Value = NoteFormattingActions
-}
+/// Builds the native macOS Format menu whose shortcuts route through the responder chain
+/// to whichever note editor window is currently key.
+enum NoteFormattingMenuBuilder {
+  static func makeFormatMenuItem() -> NSMenuItem {
+    let menuItem = NSMenuItem()
+    let menu = NSMenu(title: "Format")
 
-extension FocusedValues {
-  var noteFormattingActions: NoteFormattingActions? {
-    get { self[NoteFormattingActionsKey.self] }
-    set { self[NoteFormattingActionsKey.self] = newValue }
-  }
-}
-
-/// Native macOS formatting menu whose shortcuts follow the focused note window.
-struct NoteFormattingCommands: Commands {
-  @FocusedValue(\.noteFormattingActions) private var actions
-
-  var body: some Commands {
-    CommandMenu("Format") {
-      Button("Bold") { perform(.bold) }
-        .keyboardShortcut("b", modifiers: .command)
-        .disabled(actions == nil)
-      Button("Italic") { perform(.italic) }
-        .keyboardShortcut("i", modifiers: .command)
-        .disabled(actions == nil)
-      Button("Strikethrough") { perform(.strikethrough) }
-        .keyboardShortcut("x", modifiers: [.command, .shift])
-        .disabled(actions == nil)
-      Button("Inline Code") { perform(.inlineCode) }
-        .keyboardShortcut("`", modifiers: [.command, .shift])
-        .disabled(actions == nil)
-      Button("Link") { perform(.link) }
-        .keyboardShortcut("k", modifiers: .command)
-        .disabled(actions == nil)
-
-      Divider()
-
-      Button("Bulleted List") { perform(.unorderedList) }
-        .keyboardShortcut("8", modifiers: [.command, .shift])
-        .disabled(actions == nil)
-      Button("Numbered List") { perform(.orderedList) }
-        .keyboardShortcut("7", modifiers: [.command, .shift])
-        .disabled(actions == nil)
-      Button("Block Quote") { perform(.blockquote) }
-        .keyboardShortcut("9", modifiers: [.command, .shift])
-        .disabled(actions == nil)
-
-      Divider()
-
-      Button("Heading 1") { perform(.heading(1)) }
-        .keyboardShortcut("1", modifiers: [.command, .option])
-        .disabled(actions == nil)
-      Button("Heading 2") { perform(.heading(2)) }
-        .keyboardShortcut("2", modifiers: [.command, .option])
-        .disabled(actions == nil)
-      Button("Heading 3") { perform(.heading(3)) }
-        .keyboardShortcut("3", modifiers: [.command, .option])
-        .disabled(actions == nil)
-    }
-  }
-
-  private func perform(_ action: NoteFormattingAction) {
-    actions?.perform(action)
-  }
-}
-
-/// Unique notification bus connecting one note window to one engine instance.
-final class NoteFormattingBridge {
-  private let identifier = UUID().uuidString
-
-  private lazy var bold = notification("bold")
-  private lazy var italic = notification("italic")
-  private lazy var strikethrough = notification("strikethrough")
-  private lazy var inlineCode = notification("inlineCode")
-  private lazy var link = notification("link")
-  private lazy var unorderedList = notification("unorderedList")
-  private lazy var orderedList = notification("orderedList")
-  private lazy var blockquote = notification("blockquote")
-  private lazy var heading = notification("heading")
-
-  lazy var configuration: MarkdownEditorConfiguration = {
-    var configuration = DaylineMarkdownStyle.configuration(compact: false)
-    configuration.services.bus = MarkdownEditorBus(
-      applyBoldRequest: bold,
-      applyItalicRequest: italic,
-      applyHeadingRequest: heading,
-      applyStrikethroughRequest: strikethrough,
-      applyInlineCodeRequest: inlineCode,
-      applyBlockquoteRequest: blockquote,
-      applyUnorderedListRequest: unorderedList,
-      applyOrderedListRequest: orderedList,
-      applyLinkRequest: link
-    )
-    return configuration
-  }()
-
-  func perform(_ action: NoteFormattingAction) {
-    let name: Notification.Name
-    var userInfo: [AnyHashable: Any]?
-
-    switch action {
-    case .bold: name = bold
-    case .italic: name = italic
-    case .strikethrough: name = strikethrough
-    case .inlineCode: name = inlineCode
-    case .link: return
-    case .unorderedList: name = unorderedList
-    case .orderedList: name = orderedList
-    case .blockquote: name = blockquote
-    case .heading(let level):
-      name = heading
-      userInfo = ["level": level]
+    func add(_ title: String, action: Selector, key: String, modifiers: NSEvent.ModifierFlags) {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = modifiers
+      menu.addItem(item)
     }
 
-    NotificationCenter.default.post(name: name, object: nil, userInfo: userInfo)
-    DaylineDiagnostics.record("Note formatting command requested: \(action.diagnosticName)", category: .interaction)
-  }
+    add("Bold", action: #selector(NoteFormattingTarget.formatBold(_:)), key: "b", modifiers: [.command])
+    add("Italic", action: #selector(NoteFormattingTarget.formatItalic(_:)), key: "i", modifiers: [.command])
+    add("Strikethrough", action: #selector(NoteFormattingTarget.formatStrikethrough(_:)), key: "x", modifiers: [.command, .shift])
+    add("Inline Code", action: #selector(NoteFormattingTarget.formatInlineCode(_:)), key: "`", modifiers: [.command, .shift])
+    add("Link", action: #selector(NoteFormattingTarget.formatLink(_:)), key: "k", modifiers: [.command])
 
-  /// Sends the URL payload required by MarkdownEngine's `applyLinkRequest` contract.
-  func performLink(url: String) {
-    guard !url.isEmpty else { return }
-    NotificationCenter.default.post(name: link, object: nil, userInfo: ["url": url])
-    DaylineDiagnostics.record("Note formatting command requested: link", category: .interaction)
-  }
+    menu.addItem(.separator())
 
-  private func notification(_ action: String) -> Notification.Name {
-    Notification.Name("Dayline.NoteFormatting.\(identifier).\(action)")
+    add("Bulleted List", action: #selector(NoteFormattingTarget.formatUnorderedList(_:)), key: "8", modifiers: [.command, .shift])
+    add("Numbered List", action: #selector(NoteFormattingTarget.formatOrderedList(_:)), key: "7", modifiers: [.command, .shift])
+    add("Block Quote", action: #selector(NoteFormattingTarget.formatBlockquote(_:)), key: "9", modifiers: [.command, .shift])
+
+    menu.addItem(.separator())
+
+    add("Heading 1", action: #selector(NoteFormattingTarget.formatHeading1(_:)), key: "1", modifiers: [.command, .option])
+    add("Heading 2", action: #selector(NoteFormattingTarget.formatHeading2(_:)), key: "2", modifiers: [.command, .option])
+    add("Heading 3", action: #selector(NoteFormattingTarget.formatHeading3(_:)), key: "3", modifiers: [.command, .option])
+
+    menuItem.submenu = menu
+    return menuItem
   }
 }
