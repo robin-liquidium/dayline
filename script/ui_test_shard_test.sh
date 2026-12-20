@@ -57,11 +57,18 @@ if [[ "$combined_unique" != "$expected" ]]; then
   exit 1
 fi
 
-# Invalid and empty shards must fail hard instead of falling through to the full suite.
-if "$ROOT_DIR/script/ui_test.sh" --list-shard "4/3" >/dev/null 2>&1; then
-  echo "ui_test_shard_test: invalid shard 4/3 unexpectedly succeeded" >&2
-  exit 1
-fi
+# Invalid, empty, and explicitly blank option values must fail hard instead of falling through.
+for bad_args in \
+  "--list-shard 4/3" \
+  "--list-shard=" \
+  "--shard=" \
+  "--verify-breadcrumbs="; do
+  # shellcheck disable=SC2086
+  if DAYLINE_UI_TEST_CI=1 "$ROOT_DIR/script/ui_test.sh" $bad_args >/dev/null 2>&1; then
+    echo "ui_test_shard_test: invalid invocation '$bad_args' unexpectedly succeeded" >&2
+    exit 1
+  fi
+done
 if DAYLINE_UI_TEST_CI=1 "$ROOT_DIR/script/ui_test.sh" --shard "4/3" >/dev/null 2>&1; then
   echo "ui_test_shard_test: --shard 4/3 fell through instead of failing" >&2
   exit 1

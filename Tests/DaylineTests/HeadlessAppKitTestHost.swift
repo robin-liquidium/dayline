@@ -82,9 +82,11 @@ final class HeadlessWindowHost {
     CATransaction.commit()
   }
 
-  /// Walks visible subviews and verifies finite geometry and root bounds containment.
-  /// Stops descending into `NSClipView` bounds checks for offscreen scrolled children while still
-  /// checking that the clip/scroll containers themselves stay inside `rootView`.
+  /// Walks visible subviews and verifies finite geometry and containment:
+  /// - Views outside scroll clip views must stay within `rootView.bounds`.
+  /// - Views inside an `NSScrollView`'s document view must stay within the document's bounds,
+  ///   and when the scroll view has no horizontal scroller, must also stay within `rootView`'s
+  ///   horizontal width.
   func assertLayoutInvariants(
     tolerance: CGFloat = 1.0,
     fileID: String = #fileID,
@@ -97,7 +99,7 @@ final class HeadlessWindowHost {
     let rootBounds = rootView.bounds
     #expect(rootBounds.width > 0 && rootBounds.height > 0, "Root view must have non-zero size", sourceLocation: sourceLocation)
 
-    func walk(_ view: NSView, insideClipView: Bool) {
+    func walk(_ view: NSView, clipDocument: NSView?, checkHorizontalAgainstRoot: Bool) {
       guard !view.isHidden else { return }
       let frame = view.frame
       #expect(
@@ -111,25 +113,54 @@ final class HeadlessWindowHost {
         sourceLocation: sourceLocation
       )
 
-      if !insideClipView && view !== rootView && frame.size.width > 0 && frame.size.height > 0 {
-        let rectInRoot = view.convert(view.bounds, to: rootView)
-        #expect(
-          rectInRoot.minX >= rootBounds.minX - tolerance &&
-          rectInRoot.maxX <= rootBounds.maxX + tolerance &&
-          rectInRoot.minY >= rootBounds.minY - tolerance &&
-          rectInRoot.maxY <= rootBounds.maxY + tolerance,
-          "View \(type(of: view)) (\(view.accessibilityIdentifier())) overflows root bounds: \(rectInRoot) vs \(rootBounds)",
-          sourceLocation: sourceLocation
-        )
+      if view !== rootView && frame.size.width > 0 && frame.size.height > 0 {
+        if let doc = clipDocument {
+          if view !== doc {
+            let rectInDoc = view.convert(view.bounds, to: doc)
+            let docBounds = doc.bounds
+            #expect(
+              rectInDoc.minX >= docBounds.minX - tolerance &&
+              rectInDoc.maxX <= docBounds.maxX + tolerance &&
+              rectInDoc.minY >= docBounds.minY - tolerance &&
+              rectInDoc.maxY <= docBounds.maxY + tolerance,
+              "View \(type(of: view)) (\(view.accessibilityIdentifier())) overflows scroll document bounds: \(rectInDoc) vs \(docBounds)",
+              sourceLocation: sourceLocation
+            )
+          }
+          if checkHorizontalAgainstRoot {
+            let rectInRoot = view.convert(view.bounds, to: rootView)
+            #expect(
+              rectInRoot.minX >= rootBounds.minX - tolerance &&
+              rectInRoot.maxX <= rootBounds.maxX + tolerance,
+              "View \(type(of: view)) (\(view.accessibilityIdentifier())) overflows root width: \(rectInRoot) vs \(rootBounds)",
+              sourceLocation: sourceLocation
+            )
+          }
+        } else {
+          let rectInRoot = view.convert(view.bounds, to: rootView)
+          #expect(
+            rectInRoot.minX >= rootBounds.minX - tolerance &&
+            rectInRoot.maxX <= rootBounds.maxX + tolerance &&
+            rectInRoot.minY >= rootBounds.minY - tolerance &&
+            rectInRoot.maxY <= rootBounds.maxY + tolerance,
+            "View \(type(of: view)) (\(view.accessibilityIdentifier())) overflows root bounds: \(rectInRoot) vs \(rootBounds)",
+            sourceLocation: sourceLocation
+          )
+        }
       }
 
-      let nextInsideClip = insideClipView || (view is NSClipView)
+      if let clipView = view as? NSClipView, let docView = clipView.documentView {
+        let horizontalScroll = (clipView.enclosingScrollView?.hasHorizontalScroller) ?? false
+        walk(docView, clipDocument: docView, checkHorizontalAgainstRoot: !horizontalScroll)
+        return
+      }
+
       for sub in view.subviews {
-        walk(sub, insideClipView: nextInsideClip)
+        walk(sub, clipDocument: clipDocument, checkHorizontalAgainstRoot: checkHorizontalAgainstRoot)
       }
     }
 
-    walk(rootView, insideClipView: false)
+    walk(rootView, clipDocument: nil, checkHorizontalAgainstRoot: false)
   }
 
   /// Renders `rootView` offscreen into an sRGB bitmap without touching the desktop or focus.

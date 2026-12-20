@@ -10,27 +10,51 @@ PASSTHROUGH_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --shard)
-      SHARD_SPEC="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "--shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
+      SHARD_SPEC="$2"
       shift 2
       ;;
     --shard=*)
       SHARD_SPEC="${1#--shard=}"
+      if [[ -z "$SHARD_SPEC" ]]; then
+        echo "--shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
       shift
       ;;
     --list-shard)
-      LIST_SHARD_SPEC="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "--list-shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
+      LIST_SHARD_SPEC="$2"
       shift 2
       ;;
     --list-shard=*)
       LIST_SHARD_SPEC="${1#--list-shard=}"
+      if [[ -z "$LIST_SHARD_SPEC" ]]; then
+        echo "--list-shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
       shift
       ;;
     --verify-breadcrumbs)
-      VERIFY_BREADCRUMBS_DIR="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "--verify-breadcrumbs requires a non-empty directory path." >&2
+        exit 2
+      fi
+      VERIFY_BREADCRUMBS_DIR="$2"
       shift 2
       ;;
     --verify-breadcrumbs=*)
       VERIFY_BREADCRUMBS_DIR="${1#--verify-breadcrumbs=}"
+      if [[ -z "$VERIFY_BREADCRUMBS_DIR" ]]; then
+        echo "--verify-breadcrumbs requires a non-empty directory path." >&2
+        exit 2
+      fi
       shift
       ;;
     *)

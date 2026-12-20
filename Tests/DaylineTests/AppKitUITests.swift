@@ -174,7 +174,27 @@ struct AppKitUITests {
     #expect(findView(in: calRoot, identifier: "calendarEventEditor.create") != nil)
   }
 
-  @Test func statusMenuHeaderUsesMinimalIconOnlyControlsWithoutFooter() throws {
+  private func withRestoredTabDefaults(_ body: () async throws -> Void) async rethrows {
+    let defaults = UserDefaults.standard
+    let previousIssueSource = defaults.object(forKey: "issueSource")
+    let previousNotesSelected = defaults.object(forKey: "notesTabSelected")
+    defer {
+      if let previousIssueSource {
+        defaults.set(previousIssueSource, forKey: "issueSource")
+      } else {
+        defaults.removeObject(forKey: "issueSource")
+      }
+      if let previousNotesSelected {
+        defaults.set(previousNotesSelected, forKey: "notesTabSelected")
+      } else {
+        defaults.removeObject(forKey: "notesTabSelected")
+      }
+    }
+    try await body()
+  }
+
+  @Test func statusMenuHeaderUsesMinimalIconOnlyControlsWithoutFooter() async throws {
+    try await withRestoredTabDefaults {
     let store = StatusStore(mockData: MockData.make())
     store.selectMenuTab(.issues(.linear))
     let updateService = UpdateService(isMock: true, mockVersion: "9.9.9")
@@ -230,9 +250,11 @@ struct AppKitUITests {
     try host.renderOffscreenSnapshot(named: "dayline-menu-linear-light")
     host.setAppearance(.darkAqua)
     try host.renderOffscreenSnapshot(named: "dayline-menu-linear-dark")
+    }
   }
 
   @Test func statusMenuSwitchesWorkTabsAndPreservesLayoutInvariants() async throws {
+    try await withRestoredTabDefaults {
     let store = StatusStore(mockData: MockData.make())
     store.selectMenuTab(.issues(.linear))
     let updateService = UpdateService(isMock: true, mockVersion: "9.9.9")
@@ -265,6 +287,7 @@ struct AppKitUITests {
     host.assertLayoutInvariants()
     #expect(host.findView(identifier: "notes.new") != nil)
     try host.renderOffscreenSnapshot(named: "dayline-menu-notes-light")
+    }
   }
 
   @Test func noteEditorWindowHostsOffscreenAndUpdatesSaveState() throws {
