@@ -918,7 +918,7 @@ describe("feedback endpoint", () => {
         metadata: {
           appVersion: "0.1.8",
           build: "33",
-          macOSVersion: "Robin's MacBook",
+          macOSVersion: "User's MacBook",
           architecture: "Apple Silicon",
         },
       }),
