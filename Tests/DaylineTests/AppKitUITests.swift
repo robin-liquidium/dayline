@@ -5,6 +5,7 @@ import Testing
 
 /// Fast, non-blocking headless AppKit UI integration tests (zero mouse/keyboard hijacking,
 /// zero focus stealing, zero extra disk space).
+@Suite(.serialized)
 @MainActor
 struct AppKitUITests {
   init() {
@@ -21,35 +22,36 @@ struct AppKitUITests {
       onClose: {}
     )
     let window = try #require(controller.window)
+    let host = try HeadlessWindowHost(existingWindow: window)
+    defer { host.close() }
     #expect(window.identifier?.rawValue == "settings")
     #expect(window.contentRect(forFrameRect: window.frame).height >= 560)
     #expect(window.contentRect(forFrameRect: window.frame).width >= 720)
 
-    let root = try #require(window.contentView)
+    let root = host.rootView
     #expect(root.accessibilityIdentifier() == "settings.form")
-    #expect(findView(in: root, identifier: "settings.launchAtLogin") != nil)
-    #expect(findView(in: root, identifier: "settings.refreshCadence") != nil)
-    #expect(findView(in: root, identifier: "settings.automaticUpdates") != nil)
-    #expect(findView(in: root, identifier: "settings.checkForUpdates") != nil)
-    #expect(findView(in: root, identifier: "settings.exportDiagnostics") != nil)
-
-    let launchToggle = try #require(findView(in: root, identifier: "settings.launchAtLogin"))
-    root.layoutSubtreeIfNeeded()
-    let launchFrame = launchToggle.convert(launchToggle.bounds, to: root)
-    #expect(launchFrame.maxX <= root.bounds.width, "Settings controls must stay inside window width (got \(launchFrame.maxX) > \(root.bounds.width))")
+    #expect(host.findView(identifier: "settings.launchAtLogin") != nil)
+    #expect(host.findView(identifier: "settings.refreshCadence") != nil)
+    #expect(host.findView(identifier: "settings.automaticUpdates") != nil)
+    #expect(host.findView(identifier: "settings.checkForUpdates") != nil)
+    #expect(host.findView(identifier: "settings.exportDiagnostics") != nil)
+    host.assertLayoutInvariants()
+    try host.renderOffscreenSnapshot(named: "dayline-settings-general-light")
 
     // Sidebar tabs expose keyboard focus, VoiceOver button role, and staticText child.
-    let calendarTab = try #require(findView(in: root, identifier: "settings.tab.calendar"))
+    let calendarTab = try #require(host.findView(identifier: "settings.tab.calendar"))
     #expect(calendarTab.acceptsFirstResponder)
     #expect(calendarTab.accessibilityRole() == .button)
     #expect(calendarTab.accessibilityLabel() == "Calendar")
     let tabChildren = (calendarTab.accessibilityChildren() as? [NSView]) ?? []
     #expect(tabChildren.contains { ($0 as? NSTextField)?.stringValue == "Calendar" })
     #expect(calendarTab.accessibilityPerformPress())
-    let allDayToggle = try #require(findView(in: root, identifier: "settings.showsAllDayEvents"))
-    root.layoutSubtreeIfNeeded()
-    let allDayFrame = allDayToggle.convert(allDayToggle.bounds, to: root)
-    #expect(allDayFrame.maxX <= root.bounds.width, "Calendar tab controls must stay inside window width (got \(allDayFrame.maxX) > \(root.bounds.width))")
+    #expect(host.findView(identifier: "settings.showsAllDayEvents") != nil)
+    host.assertLayoutInvariants()
+
+    host.setAppearance(.darkAqua)
+    host.assertLayoutInvariants()
+    try host.renderOffscreenSnapshot(named: "dayline-settings-calendar-dark")
   }
 
   @Test func markdownTaskCheckboxesRenderAndToggleWithUndo() throws {
@@ -174,6 +176,7 @@ struct AppKitUITests {
 
   @Test func statusMenuHeaderUsesMinimalIconOnlyControlsWithoutFooter() throws {
     let store = StatusStore(mockData: MockData.make())
+    store.selectMenuTab(.issues(.linear))
     let updateService = UpdateService(isMock: true, mockVersion: "9.9.9")
     let controller = StatusMenuController(
       store: store,
@@ -184,34 +187,103 @@ struct AppKitUITests {
       onOpenGitHubCreator: {},
       onOpenReminderCreator: {}
     )
-    let contentView = controller.makeMenuViewForTesting()
-    let settings = try #require(findView(in: contentView, identifier: "dayline.settings") as? NSButton)
+    let menuVC = controller.makeMenuViewControllerForTesting()
+    let host = HeadlessWindowHost(viewController: menuVC, size: NSSize(width: 400, height: 600))
+    defer { host.close() }
+    let contentView = host.rootView
+    #expect(contentView.window === host.window)
+
+    let settings = try #require(host.findView(identifier: "dayline.settings") as? NSButton)
     #expect(settings.title.isEmpty)
     #expect(settings.image != nil)
     #expect(settings.imagePosition == .imageOnly)
     #expect(settings.toolTip == "Settings")
 
-    let update = try #require(findView(in: contentView, identifier: "dayline.update") as? NSButton)
+    let update = try #require(host.findView(identifier: "dayline.update") as? NSButton)
     #expect(update.title.isEmpty)
     #expect(update.image != nil)
     #expect(update.imagePosition == .imageOnly)
     #expect(update.toolTip == "Update to Dayline 9.9.9")
     #expect(!update.isHidden)
 
-    #expect(findView(in: contentView, identifier: "dayline.refresh") == nil)
-    #expect(findView(in: contentView, identifier: "dayline.quit") == nil)
+    #expect(host.findView(identifier: "dayline.refresh") == nil)
+    #expect(host.findView(identifier: "dayline.quit") == nil)
 
     // Selected segmented tab must hit-test to itself (never obscured by its NSGlassEffectView).
-    contentView.frame = NSRect(x: 0, y: 0, width: 400, height: 600)
-    contentView.layoutSubtreeIfNeeded()
-    let linearTab = try #require(findView(in: contentView, identifier: "issues.source.linear"))
+    host.assertLayoutInvariants()
+    let linearTab = try #require(host.findView(identifier: "issues.source.linear"))
     let tabCenterInSuperview = NSPoint(x: linearTab.frame.midX, y: linearTab.frame.midY)
     #expect(linearTab.hitTest(tabCenterInSuperview) === linearTab)
 
     // Linear issue rows should not display hover tooltips (only icon-only buttons have tooltips).
-    let linearRowContent = try #require(findView(in: contentView, identifier: "linear.issue.DAY-112"))
+    let linearRowContent = try #require(host.findView(identifier: "linear.issue.DAY-112"))
     #expect(linearRowContent.toolTip == nil)
     #expect(linearRowContent.superview?.toolTip == nil)
+
+    // Window-backed swipe hit-testing resolves the exact swipeable row container and ignores header chrome.
+    let rowWindowPoint = host.windowCenter(of: linearRowContent)
+    let hitSwipeID = StatusMenuController.swipeableRowIdentifierForTesting(in: menuVC, atWindowPoint: rowWindowPoint)
+    #expect(hitSwipeID != nil, "Swipeable Linear row must hit-test inside an offscreen window")
+    let headerWindowPoint = host.windowCenter(of: settings)
+    #expect(StatusMenuController.swipeableRowIdentifierForTesting(in: menuVC, atWindowPoint: headerWindowPoint) == nil)
+
+    try host.renderOffscreenSnapshot(named: "dayline-menu-linear-light")
+    host.setAppearance(.darkAqua)
+    try host.renderOffscreenSnapshot(named: "dayline-menu-linear-dark")
+  }
+
+  @Test func statusMenuSwitchesWorkTabsAndPreservesLayoutInvariants() async throws {
+    let store = StatusStore(mockData: MockData.make())
+    store.selectMenuTab(.issues(.linear))
+    let updateService = UpdateService(isMock: true, mockVersion: "9.9.9")
+    let controller = StatusMenuController(
+      store: store,
+      updateService: updateService,
+      onOpenSettings: {},
+      onOpenNote: { _ in },
+      onOpenLinearCreator: {},
+      onOpenGitHubCreator: {},
+      onOpenReminderCreator: {}
+    )
+    let menuVC = controller.makeMenuViewControllerForTesting()
+    let host = HeadlessWindowHost(viewController: menuVC, size: NSSize(width: 400, height: 600))
+    defer { host.close() }
+
+    // Switch to GitHub tab via button click on the live offscreen controller.
+    #expect(try await host.press(identifier: "issues.source.github"))
+    host.assertLayoutInvariants()
+    #expect(host.findView(identifier: "github.new") != nil)
+    #expect(host.findView(identifier: "github.issue.mock-gh-1") != nil)
+
+    // Switch to Reminders tab.
+    #expect(try await host.press(identifier: "issues.source.reminders"))
+    host.assertLayoutInvariants()
+    #expect(host.findView(identifier: "reminders.new") != nil)
+
+    // Switch to Notes tab.
+    #expect(try await host.press(identifier: "issues.source.notes"))
+    host.assertLayoutInvariants()
+    #expect(host.findView(identifier: "notes.new") != nil)
+    try host.renderOffscreenSnapshot(named: "dayline-menu-notes-light")
+  }
+
+  @Test func noteEditorWindowHostsOffscreenAndUpdatesSaveState() throws {
+    let store = StatusStore(mockData: MockData.make())
+    let editor = NoteEditorWindowController(store: store, request: .new, onClose: {})
+    let window = try #require(editor.window)
+    let host = try HeadlessWindowHost(existingWindow: window)
+    defer { host.close() }
+
+    let saveButton = try #require(host.findView(identifier: "noteEditor.save") as? NSButton)
+    let cancelButton = try #require(host.findView(identifier: "noteEditor.cancel") as? NSButton)
+    #expect(!saveButton.isEnabled)
+    #expect(cancelButton.isEnabled)
+
+    editor.textView.setMarkdown("# Quick check\n- [ ] Offscreen host works")
+    editor.textView.onTextChange?(editor.textView.string)
+    #expect(saveButton.isEnabled)
+    host.assertLayoutInvariants()
+    try host.renderOffscreenSnapshot(named: "dayline-note-editor-light")
   }
 
   @Test func swipeRevealLocksDiagonalLeftSwipeAndSwallowsVerticalWobbleAndMomentum() {

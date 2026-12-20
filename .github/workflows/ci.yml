@@ -42,21 +42,34 @@ jobs:
       - name: Test
         run: swift test
 
-      - name: Install DMG packaging tool
-        run: |
-          create_dmg_bin="$(./script/install_create_dmg.sh "$RUNNER_TEMP/create-dmg")"
-          echo "CREATE_DMG_BIN=$create_dmg_bin" >> "$GITHUB_ENV"
-
       - name: Validate automation
         run: |
           bash -n script/*.sh
           bash script/notarization_release_test.sh
-          bash script/app_bundle_contract_test.sh
+          bash script/ui_test_shard_test.sh
           ruby -e 'require "yaml"; %w[ci release notarization-continuation].each { |name| YAML.load_file(".github/workflows/#{name}.yml") }'
           git diff --check
           if ./script/tag_release.sh 1.2.3-beta >/dev/null 2>&1; then exit 1; fi
           if MARKETING_VERSION=1.2.3-beta ./script/package_release.sh >/dev/null 2>&1; then exit 1; fi
           if MARKETING_VERSION=1.2.3-beta ./script/publish_github_release.sh >/dev/null 2>&1; then exit 1; fi
+
+  bundle-contract:
+    runs-on: macos-26
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install DMG packaging tool
+        run: |
+          create_dmg_bin="$(./script/install_create_dmg.sh "$RUNNER_TEMP/create-dmg")"
+          echo "CREATE_DMG_BIN=$create_dmg_bin" >> "$GITHUB_ENV"
+
+      - name: Run app bundle contract test
+        run: bash script/app_bundle_contract_test.sh
 
   website-test-and-build:
     runs-on: ubuntu-24.04
@@ -96,6 +109,10 @@ jobs:
   ui-test:
     runs-on: macos-26
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
 
     steps:
       - name: Check out source
@@ -104,11 +121,13 @@ jobs:
           persist-credentials: false
 
       - name: Enable UI automation
+        if: ${{ inputs.only_testing == '' || matrix.shard == 1 }}
         run: |
           sudo DevToolsSecurity -enable
           sudo xcrun automationmodetool enable-automationmode-without-authentication
 
       - name: Run XCUITests
+        if: ${{ inputs.only_testing == '' || matrix.shard == 1 }}
         env:
           DAYLINE_UI_TEST_CI: "1"
           ONLY_TESTING: ${{ inputs.only_testing }}
@@ -116,14 +135,14 @@ jobs:
           if [[ -n "$ONLY_TESTING" ]]; then
             ./script/ui_test.sh "-only-testing:$ONLY_TESTING"
           else
-            ./script/ui_test.sh
+            ./script/ui_test.sh --shard "${{ matrix.shard }}/3"
           fi
 
       - name: Upload UI test evidence
-        if: always()
+        if: ${{ always() && (inputs.only_testing == '' || matrix.shard == 1) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Dayline-XCUITest-evidence
+          name: Dayline-XCUITest-evidence-shard-${{ matrix.shard }}
           path: dist/ui-test-results/
           if-no-files-found: warn
           retention-days: 7

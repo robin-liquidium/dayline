@@ -70,6 +70,12 @@ final class StatusMenuController: NSObject, NSPopoverDelegate {
 
   /// Builds the menu view hierarchy offscreen for headless unit tests without opening a window.
   func makeMenuViewForTesting() -> NSView {
+    makeMenuViewControllerForTesting().view
+  }
+
+  /// Builds the live menu view controller offscreen so headless tests can host it in an offscreen
+  /// NSWindow with active window coordinates, store observers, and target/action callbacks.
+  func makeMenuViewControllerForTesting() -> NSViewController {
     let vc = StatusMenuViewController(
       store: store,
       updateService: updateService,
@@ -81,7 +87,21 @@ final class StatusMenuController: NSObject, NSPopoverDelegate {
       onOpenReminderCreator: onOpenReminderCreator,
       onHeightChanged: {}
     )
-    return vc.view
+    _ = vc.view
+    vc.attachObserversForTesting()
+    return vc
+  }
+
+  /// Exposes swipe row hit-testing in window coordinates for headless regression tests.
+  static func swipeableRowIdentifierForTesting(
+    in menuViewController: NSViewController,
+    atWindowPoint windowPoint: NSPoint
+  ) -> String? {
+    guard let vc = menuViewController as? StatusMenuViewController,
+          let row = vc.swipeableRowForTesting(at: windowPoint) else {
+      return nil
+    }
+    return row.accessibilityIdentifier()
   }
 
   /// Syncs the status bar item's icon/countdown text and accessibility label.
@@ -509,11 +529,30 @@ private final class StatusMenuViewController: NSViewController, NSPopoverDelegat
     return nil
   }
 
-  private func swipeableRow(at event: NSEvent) -> InteractiveRowContainer? {
-    guard let row = rowContainer(at: event.locationInWindow), row.supportsSwipeReveal else {
+  func attachObserversForTesting() {
+    if storeObserverToken == nil {
+      storeObserverToken = store.addObserver { [weak self] in
+        self?.handleStoreDidChange()
+      }
+    }
+    if updateObserverToken == nil {
+      updateObserverToken = updateService.addObserver { [weak self] in
+        self?.syncUpdateButton()
+      }
+    }
+    updatePinnedTabHeaderPosition()
+    updateVisibleListRows()
+  }
+
+  func swipeableRowForTesting(at windowPoint: NSPoint) -> InteractiveRowContainer? {
+    guard let row = rowContainer(at: windowPoint), row.supportsSwipeReveal else {
       return nil
     }
     return row
+  }
+
+  private func swipeableRow(at event: NSEvent) -> InteractiveRowContainer? {
+    swipeableRowForTesting(at: event.locationInWindow)
   }
 
   private func handleScrollWheelForSwipeReveal(_ event: NSEvent) -> Bool {

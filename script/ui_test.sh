@@ -3,6 +3,78 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+SHARD_SPEC=""
+LIST_SHARD_SPEC=""
+PASSTHROUGH_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --shard)
+      SHARD_SPEC="${2:-}"
+      shift 2
+      ;;
+    --shard=*)
+      SHARD_SPEC="${1#--shard=}"
+      shift
+      ;;
+    --list-shard)
+      LIST_SHARD_SPEC="${2:-}"
+      shift 2
+      ;;
+    --list-shard=*)
+      LIST_SHARD_SPEC="${1#--list-shard=}"
+      shift
+      ;;
+    *)
+      PASSTHROUGH_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+set -- ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}
+
+resolve_shard_tests() {
+  local spec="$1"
+  if [[ ! "$spec" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+    echo "Invalid shard spec '$spec'. Expected <index>/<total> (e.g. 1/3)." >&2
+    return 2
+  fi
+  local shard_index="${BASH_REMATCH[1]}"
+  local shard_total="${BASH_REMATCH[2]}"
+  if (( shard_index > shard_total )); then
+    echo "Shard index $shard_index exceeds total $shard_total." >&2
+    return 2
+  fi
+  local test_file="$ROOT_DIR/UITests/DaylineUITests/DaylineUITests.swift"
+  local all_tests=()
+  while IFS= read -r test_name; do
+    [[ -n "$test_name" ]] && all_tests+=("$test_name")
+  done < <(/usr/bin/sed -nE 's/^[[:space:]]*func[[:space:]]+(test[A-Za-z0-9_]+)\(\).*/\1/p' "$test_file" | LC_ALL=C sort -u)
+
+  if (( ${#all_tests[@]} == 0 )); then
+    echo "No XCUITest methods found in $test_file." >&2
+    return 1
+  fi
+
+  local idx=0
+  for test_name in "${all_tests[@]}"; do
+    if (( (idx % shard_total) == (shard_index - 1) )); then
+      printf 'DaylineUITests/DaylineUITests/%s\n' "$test_name"
+    fi
+    idx=$((idx + 1))
+  done
+}
+
+if [[ -n "$LIST_SHARD_SPEC" ]]; then
+  resolve_shard_tests "$LIST_SHARD_SPEC"
+  exit 0
+fi
+
+if [[ -n "$SHARD_SPEC" ]]; then
+  while IFS= read -r target; do
+    [[ -n "$target" ]] && set -- "$@" "-only-testing:$target"
+  done < <(resolve_shard_tests "$SHARD_SPEC")
+fi
+
 # Never hijack the local desktop by default: XCUITests run automatically on GitHub
 # Actions macos-26 runners (0 bytes local disk, zero mouse/keyboard disruption).
 # Pass --local only when explicitly running on a dedicated/local desktop, or
