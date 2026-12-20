@@ -3,6 +3,208 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+SHARD_SPEC=""
+LIST_SHARD_SPEC=""
+VERIFY_BREADCRUMBS_DIR=""
+PASSTHROUGH_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --shard)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "--shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
+      SHARD_SPEC="$2"
+      shift 2
+      ;;
+    --shard=*)
+      SHARD_SPEC="${1#--shard=}"
+      if [[ -z "$SHARD_SPEC" ]]; then
+        echo "--shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --list-shard)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "--list-shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
+      LIST_SHARD_SPEC="$2"
+      shift 2
+      ;;
+    --list-shard=*)
+      LIST_SHARD_SPEC="${1#--list-shard=}"
+      if [[ -z "$LIST_SHARD_SPEC" ]]; then
+        echo "--list-shard requires a non-empty <index>/<total> value." >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --verify-breadcrumbs)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "--verify-breadcrumbs requires a non-empty directory path." >&2
+        exit 2
+      fi
+      VERIFY_BREADCRUMBS_DIR="$2"
+      shift 2
+      ;;
+    --verify-breadcrumbs=*)
+      VERIFY_BREADCRUMBS_DIR="${1#--verify-breadcrumbs=}"
+      if [[ -z "$VERIFY_BREADCRUMBS_DIR" ]]; then
+        echo "--verify-breadcrumbs requires a non-empty directory path." >&2
+        exit 2
+      fi
+      shift
+      ;;
+    *)
+      PASSTHROUGH_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+set -- ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}
+
+REQUIRED_BREADCRUMBS=(
+  "App launched version"
+  "Issue source selected github"
+  "Issue source selected linear"
+  "Issue source selected reminders"
+  "Menu tab selected notes"
+  "Calendar day selected tomorrow"
+  "Linear issue priority changed"
+  "Linear issue labels changed count"
+  "Linear issue status changed"
+  "Linear issue assignee changed"
+  "Linear issue created"
+  "GitHub issue created"
+  "Apple Reminder priority changed"
+  "Apple Reminder due date changed"
+  "Apple Reminder completed"
+  "Apple Reminder created"
+  "Local note created total"
+  "Local note updated total"
+  "Local note deleted total"
+  "Note formatting command requested: bold"
+  "Note formatting command requested: italic"
+  "Note formatting command requested: unordered list"
+  "Note formatting command requested: link"
+)
+
+verify_breadcrumbs_in_logs() {
+  local search_dir="$1"
+  local run_id_prefix="${2:-}"
+  local log_files=()
+  while IFS= read -r log_file; do
+    [[ -n "$log_file" ]] && log_files+=("$log_file")
+  done < <(/usr/bin/find "$search_dir" -type f -name 'dayline*.log' | LC_ALL=C sort)
+
+  if (( ${#log_files[@]} == 0 )); then
+    echo "No Dayline app logs found under $search_dir." >&2
+    return 1
+  fi
+
+  local breadcrumb needle
+  for breadcrumb in "${REQUIRED_BREADCRUMBS[@]}"; do
+    needle="$breadcrumb"
+    if [[ -n "$run_id_prefix" ]]; then
+      needle="[run $run_id_prefix] $breadcrumb"
+    fi
+    if ! /usr/bin/grep -Fq -- "$needle" "${log_files[@]}"; then
+      echo "Missing required app breadcrumb: $breadcrumb" >&2
+      return 1
+    fi
+  done
+
+  if /usr/bin/grep -Eiq '(^|[[:space:]])(error|fault|failed|failure)(:|[[:space:]]|$)' "${log_files[@]}"; then
+    echo "App logs under $search_dir contain an error, fault, failure, or failed breadcrumb." >&2
+    return 1
+  fi
+}
+
+if [[ -n "$VERIFY_BREADCRUMBS_DIR" ]]; then
+  verify_breadcrumbs_in_logs "$VERIFY_BREADCRUMBS_DIR"
+  exit 0
+fi
+
+resolve_shard_tests() {
+  local spec="$1"
+  if [[ ! "$spec" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+    echo "Invalid shard spec '$spec'. Expected <index>/<total> (e.g. 1/3)." >&2
+    return 2
+  fi
+  local shard_index="${BASH_REMATCH[1]}"
+  local shard_total="${BASH_REMATCH[2]}"
+  if (( shard_index > shard_total )); then
+    echo "Shard index $shard_index exceeds total $shard_total." >&2
+    return 2
+  fi
+  local test_dir="$ROOT_DIR/UITests/DaylineUITests"
+  local all_tests=()
+  while IFS= read -r test_target; do
+    [[ -n "$test_target" ]] && all_tests+=("$test_target")
+  done < <(
+    /usr/bin/python3 - "$test_dir" <<'PY'
+import pathlib, re, sys
+
+test_dir = pathlib.Path(sys.argv[1])
+class_re = re.compile(r'^\s*(?:final\s+)?class\s+([A-Za-z0-9_]+)\s*:\s*XCTestCase\b')
+func_re = re.compile(r'^\s*func\s+(test[A-Za-z0-9_]+)\(\)')
+targets = set()
+
+for swift_file in sorted(test_dir.rglob("*.swift")):
+    current_class = None
+    for line in swift_file.read_text(encoding="utf-8").splitlines():
+        m_class = class_re.match(line)
+        if m_class:
+            current_class = m_class.group(1)
+            continue
+        m_func = func_re.match(line)
+        if m_func and current_class:
+            targets.add(f"DaylineUITests/{current_class}/{m_func.group(1)}")
+
+for target in sorted(targets):
+    print(target)
+PY
+  )
+
+  if (( ${#all_tests[@]} == 0 )); then
+    echo "No XCUITest methods found under $test_dir." >&2
+    return 1
+  fi
+
+  local selected=()
+  local idx=0
+  for test_target in "${all_tests[@]}"; do
+    if (( (idx % shard_total) == (shard_index - 1) )); then
+      selected+=("$test_target")
+    fi
+    idx=$((idx + 1))
+  done
+
+  if (( ${#selected[@]} == 0 )); then
+    echo "Shard $spec matched 0 of ${#all_tests[@]} tests." >&2
+    return 2
+  fi
+
+  printf '%s\n' "${selected[@]}"
+}
+
+if [[ -n "$LIST_SHARD_SPEC" ]]; then
+  resolve_shard_tests "$LIST_SHARD_SPEC"
+  exit 0
+fi
+
+IS_SHARDED_RUN=false
+SHARD_ONLY_TESTING_ARGS=()
+if [[ -n "$SHARD_SPEC" ]]; then
+  IS_SHARDED_RUN=true
+  SHARD_TARGETS="$(resolve_shard_tests "$SHARD_SPEC")" || exit $?
+  while IFS= read -r target; do
+    [[ -n "$target" ]] && SHARD_ONLY_TESTING_ARGS+=("-only-testing:$target")
+  done <<<"$SHARD_TARGETS"
+fi
+
 # Never hijack the local desktop by default: XCUITests run automatically on GitHub
 # Actions macos-26 runners (0 bytes local disk, zero mouse/keyboard disruption).
 # Pass --local only when explicitly running on a dedicated/local desktop, or
@@ -54,6 +256,9 @@ for argument in "$@"; do
     break
   fi
 done
+if [[ "$IS_SHARDED_RUN" == true ]]; then
+  set -- "$@" ${SHARD_ONLY_TESTING_ARGS[@]+"${SHARD_ONLY_TESTING_ARGS[@]}"}
+fi
 
 mkdir -p "$RUN_DIR/app-logs" "$(dirname "$RESULT_PATH")"
 
@@ -130,45 +335,17 @@ fi
 if [[ "$IS_TARGETED_RUN" == false ]]; then
   APP_LOG="$RUN_DIR/app-logs/dayline.log"
   if [[ ! -f "$APP_LOG" ]]; then
-    echo "Full UI test run did not produce the run-scoped app log." >&2
+    echo "UI test run did not produce the run-scoped app log." >&2
     exit 1
   fi
 
-  REQUIRED_BREADCRUMBS=(
-    "App launched version"
-    "Issue source selected github"
-    "Issue source selected linear"
-    "Issue source selected reminders"
-    "Menu tab selected notes"
-    "Calendar day selected tomorrow"
-    "Linear issue priority changed"
-    "Linear issue labels changed count"
-    "Linear issue status changed"
-    "Linear issue assignee changed"
-    "Linear issue created"
-    "GitHub issue created"
-    "Apple Reminder priority changed"
-    "Apple Reminder due date changed"
-    "Apple Reminder completed"
-    "Apple Reminder created"
-    "Local note created total"
-    "Local note updated total"
-    "Local note deleted total"
-    "Note formatting command requested: bold"
-    "Note formatting command requested: italic"
-    "Note formatting command requested: unordered list"
-    "Note formatting command requested: link"
-  )
-  for breadcrumb in "${REQUIRED_BREADCRUMBS[@]}"; do
-    if ! /usr/bin/grep -Fq "[run $RUN_ID] $breadcrumb" "$APP_LOG"; then
-      echo "Missing required run-scoped app breadcrumb: $breadcrumb" >&2
+  if [[ "$IS_SHARDED_RUN" == true ]]; then
+    if /usr/bin/grep -Eiq '(^|[[:space:]])(error|fault|failed|failure)(:|[[:space:]]|$)' "$RUN_DIR"/app-logs/dayline*.log; then
+      echo "Run-scoped app logs contain an error, fault, failure, or failed breadcrumb." >&2
       exit 1
     fi
-  done
-
-  if /usr/bin/grep -Eiq '(^|[[:space:]])(error|fault|failed|failure)(:|[[:space:]]|$)' "$RUN_DIR"/app-logs/dayline*.log; then
-    echo "Run-scoped app logs contain an error, fault, failure, or failed breadcrumb." >&2
-    exit 1
+  else
+    verify_breadcrumbs_in_logs "$RUN_DIR/app-logs" "$RUN_ID"
   fi
 fi
 
