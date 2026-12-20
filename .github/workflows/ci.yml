@@ -146,3 +146,24 @@ jobs:
           path: dist/ui-test-results/
           if-no-files-found: warn
           retention-days: 7
+
+  ui-test-breadcrumbs:
+    needs: [ui-test]
+    if: ${{ inputs.only_testing == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download sharded UI test evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Dayline-XCUITest-evidence-shard-*
+          path: dist/ui-test-shards
+
+      - name: Verify full breadcrumb and error-free log coverage across shards
+        run: ./script/ui_test.sh --verify-breadcrumbs dist/ui-test-shards
