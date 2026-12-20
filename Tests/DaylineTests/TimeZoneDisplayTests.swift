@@ -15,7 +15,7 @@ struct TimeZoneDisplayTests {
     let end = try #require(DateParsers.rfc3339Date(from: "2026-12-16T14:30:00Z"))
     let beforeStart = try #require(DateParsers.rfc3339Date(from: "2026-12-16T13:01:00Z"))
     let duringMeeting = try #require(DateParsers.rfc3339Date(from: "2026-12-16T14:10:00Z"))
-    let bali = try #require(TimeZone(identifier: "Asia/Makassar"))
+    let singapore = try #require(TimeZone(identifier: "Asia/Singapore"))
     let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
 
     #expect(
@@ -23,7 +23,7 @@ struct TimeZoneDisplayTests {
         start: start,
         end: end,
         now: beforeStart,
-        timeZone: bali,
+        timeZone: singapore,
         locale: Self.enUS
       )) == "10:00 PM-10:30 PM"
     )
@@ -41,7 +41,7 @@ struct TimeZoneDisplayTests {
         start: start,
         end: end,
         now: duringMeeting,
-        timeZone: bali,
+        timeZone: singapore,
         locale: Self.enUS
       )) == "Now until 10:30 PM"
     )
@@ -59,11 +59,11 @@ struct TimeZoneDisplayTests {
   @Test func previewNoteAndClockFormattersFollowSuppliedTimeZone() throws {
     let start = try #require(DateParsers.rfc3339Date(from: "2026-12-16T14:00:00Z"))
     let end = try #require(DateParsers.rfc3339Date(from: "2026-12-16T14:30:00Z"))
-    let bali = try #require(TimeZone(identifier: "Asia/Makassar"))
+    let singapore = try #require(TimeZone(identifier: "Asia/Singapore"))
     let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
     let event = CalendarEventItem(
-      id: "marketing",
-      title: "Cross chain/WTF marketing",
+      id: "roadmap",
+      title: "Quarterly roadmap review",
       startDate: start,
       endDate: end,
       location: nil,
@@ -74,7 +74,7 @@ struct TimeZoneDisplayTests {
     #expect(
       Self.normalized(DisplayFormatters.eventPreviewTimeRange(
         for: event,
-        timeZone: bali,
+        timeZone: singapore,
         locale: Self.enUS
       )) == "Dec 16, 2026, 10:00 PM – 10:30 PM"
     )
@@ -86,7 +86,7 @@ struct TimeZoneDisplayTests {
       )) == "Dec 16, 2026, 3:00 PM – 3:30 PM"
     )
     #expect(
-      Self.normalized(DisplayFormatters.clockTime(start, timeZone: bali, locale: Self.enUS))
+      Self.normalized(DisplayFormatters.clockTime(start, timeZone: singapore, locale: Self.enUS))
         == "10:00 PM"
     )
     #expect(
@@ -94,7 +94,7 @@ struct TimeZoneDisplayTests {
         == "3:00 PM"
     )
     #expect(
-      Self.normalized(DisplayFormatters.noteDate(start, timeZone: bali, locale: Self.enUS))
+      Self.normalized(DisplayFormatters.noteDate(start, timeZone: singapore, locale: Self.enUS))
         .contains("10:00 PM")
     )
     #expect(
@@ -125,7 +125,7 @@ struct TimeZoneDisplayTests {
     )
     #expect(
       Self.normalized(DisplayFormatters.appleReminderDueDate(
-        .timed(instant, timeZoneIdentifier: "Asia/Makassar"),
+        .timed(instant, timeZoneIdentifier: "Asia/Singapore"),
         timeZone: berlin,
         locale: Self.enUS
       )).contains("10:00 PM")
@@ -133,44 +133,44 @@ struct TimeZoneDisplayTests {
   }
 
   @Test func googleFloatingAllDayDateResolvesInSuppliedTimeZone() throws {
-    let bali = try #require(TimeZone(identifier: "Asia/Makassar"))
+    let singapore = try #require(TimeZone(identifier: "Asia/Singapore"))
     let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
     let raw = GoogleCalendarEventDate(dateTime: nil, date: "2026-12-16", timeZone: nil)
 
-    #expect(raw.resolvedDate(in: bali) == DateParsers.rfc3339Date(from: "2026-12-15T16:00:00Z"))
+    #expect(raw.resolvedDate(in: singapore) == DateParsers.rfc3339Date(from: "2026-12-15T16:00:00Z"))
     #expect(raw.resolvedDate(in: berlin) == DateParsers.rfc3339Date(from: "2026-12-15T23:00:00Z"))
   }
 
   @Test func systemTimeZoneSnapshotDetectsZoneAndDSTTransitions() throws {
     let winter = try #require(DateParsers.rfc3339Date(from: "2026-01-15T12:00:00Z"))
     let summer = try #require(DateParsers.rfc3339Date(from: "2026-07-15T12:00:00Z"))
-    let bali = try #require(TimeZone(identifier: "Asia/Makassar"))
+    let singapore = try #require(TimeZone(identifier: "Asia/Singapore"))
     let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
 
-    let baliWinter = SystemTimeZoneSnapshot.current(at: winter, timeZone: bali)
+    let singaporeWinter = SystemTimeZoneSnapshot.current(at: winter, timeZone: singapore)
     let berlinWinter = SystemTimeZoneSnapshot.current(at: winter, timeZone: berlin)
     let berlinSummer = SystemTimeZoneSnapshot.current(at: summer, timeZone: berlin)
 
-    #expect(baliWinter != berlinWinter)
+    #expect(singaporeWinter != berlinWinter)
     #expect(berlinWinter.identifier == berlinSummer.identifier)
     #expect(berlinWinter != berlinSummer)
   }
 
   @Test @MainActor func statusStoreRepartitionsAgendaWhenSystemTimeZoneChanges() throws {
     let now = try #require(DateParsers.rfc3339Date(from: "2026-12-16T13:01:00Z"))
-    let bali = try #require(TimeZone(identifier: "Asia/Makassar"))
+    let singapore = try #require(TimeZone(identifier: "Asia/Singapore"))
     let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
 
     let afternoonEurope = CalendarEventItem(
       id: "meeting-a",
-      title: "Cross chain/WTF marketing",
+      title: "Quarterly roadmap review",
       startDate: try #require(DateParsers.rfc3339Date(from: "2026-12-16T14:00:00Z")),
       endDate: try #require(DateParsers.rfc3339Date(from: "2026-12-16T14:30:00Z")),
       location: nil,
       calendarURL: nil,
       openURL: nil
     )
-    // 18:00Z is 02:00 Dec 17 in Bali (tomorrow) and 19:00 Dec 16 in Berlin (today).
+    // 18:00Z is 02:00 Dec 17 in Singapore (tomorrow) and 19:00 Dec 16 in Berlin (today).
     let eveningEurope = CalendarEventItem(
       id: "meeting-b",
       title: "Evening sync",
@@ -206,8 +206,8 @@ struct TimeZoneDisplayTests {
     )
     let store = StatusStore(mockData: mock)
 
-    store.syncSystemTimeZoneIfNeeded(now: now, timeZone: bali)
-    #expect(store.displayTimeZone.identifier == "Asia/Makassar")
+    store.syncSystemTimeZoneIfNeeded(now: now, timeZone: singapore)
+    #expect(store.displayTimeZone.identifier == "Asia/Singapore")
     #expect(store.events.map(\.id) == ["meeting-a"])
     #expect(store.tomorrowEvents.map(\.id) == ["meeting-b"])
 
@@ -223,19 +223,19 @@ struct TimeZoneDisplayTests {
 
   @Test @MainActor func cachedFloatingAllDayEventDoesNotBleedIntoPreviousDayAfterTimeZoneSwitch() throws {
     let now = try #require(DateParsers.rfc3339Date(from: "2026-12-16T13:01:00Z"))
-    let bali = try #require(TimeZone(identifier: "Asia/Makassar"))
+    let singapore = try #require(TimeZone(identifier: "Asia/Singapore"))
     let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
 
     let floatingRange = FloatingCalendarDateRange(
       startDateString: "2026-12-17",
       endDateString: "2026-12-18"
     )
-    let baliBounds = try #require(floatingRange.resolvedBounds(in: bali))
+    let singaporeBounds = try #require(floatingRange.resolvedBounds(in: singapore))
     let tomorrowAllDay = CalendarEventItem(
       id: "all-day-dec-17",
       title: "Team offsite",
-      startDate: baliBounds.start,
-      endDate: baliBounds.end,
+      startDate: singaporeBounds.start,
+      endDate: singaporeBounds.end,
       location: nil,
       isAllDay: true,
       calendarURL: nil,
@@ -268,7 +268,7 @@ struct TimeZoneDisplayTests {
     )
     let store = StatusStore(mockData: mock)
 
-    store.syncSystemTimeZoneIfNeeded(now: now, timeZone: bali)
+    store.syncSystemTimeZoneIfNeeded(now: now, timeZone: singapore)
     #expect(store.allDayEvents.isEmpty)
     #expect(store.tomorrowAllDayEvents.map(\.id) == ["all-day-dec-17"])
 

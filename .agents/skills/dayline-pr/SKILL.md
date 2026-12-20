@@ -17,6 +17,6 @@ Get current Dayline work reviewed, merged (when authorized), and synced into `ma
 1. Run `~/.agents/skills/send-it/SKILL.md` steps 1–9 verbatim (stop and report if unavailable). Dayline-specific deltas:
    - Always branch off `main` and use a PR unless Robin explicitly asks to push directly to `main`.
    - On round 1, also run independent read-only lens subagents on the raw diff (correctness/state, SwiftUI/macOS behavior, tests, security, release integrity) with no prior conclusions; their findings share the same triage ledger.
-   - Use `DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer` for Swift commands on Robin's Mac. Beyond CI checks (`.github/workflows/ci.yml`), for user-visible changes build and exercise the real or mock app (`./script/build_mock_and_run.sh`) — compilation/unit tests alone do not prove SwiftUI interaction.
+   - If multiple Xcode toolchains are installed locally, point `DEVELOPER_DIR` at the required Xcode toolchain for Swift commands. Beyond CI checks (`.github/workflows/ci.yml`), for user-visible changes build and exercise the real or mock app (`./script/build_mock_and_run.sh`) — compilation/unit tests alone do not prove SwiftUI interaction.
 2. After merge, require clean local `main == origin/main` (stop if unrelated local changes block fast-forward).
 3. Report PR URL, merge commit, CI/review state, and worktree state; state explicitly that no release was started.
